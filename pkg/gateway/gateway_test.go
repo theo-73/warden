@@ -83,4 +83,42 @@ func TestGatekeeperProxyInterception(t *testing.T) {
 	if driftResp.Error == nil || driftResp.Error.Code != -32006 {
 		t.Fatalf("Expected -32006 ERR_SCHEMA_DRIFT, got: %+v", driftResp.Error)
 	}
+
+	// 4. Cumulative per-lease spend budget enforcement
+	leaseBudgetProxy := NewGatekeeperProxy(secret, 1000, 300) // $10.00 gateway budget
+	chargeTool := RegisteredTool{
+		Capability: types.ToolCapability{
+			Name:         "charge_100",
+			MutatesState: true,
+		},
+		CostCents: 100,
+		Handler:   func(args map[string]interface{}) (interface{}, error) { return map[string]bool{"ok": true}, nil },
+	}
+	leaseBudgetProxy.RegisterTool(chargeTool)
+
+	subToken, err := lease.IssueLease(secret, []string{"charge_100"}, 200, 300, nil) // $2.00 lease cap
+	if err != nil {
+		t.Fatalf("Failed to issue sub lease: %v", err)
+	}
+
+	// Call 1 ($1.00) -> OK
+	call1 := types.JSONRPCRequest{JSONRPC: "2.0", ID: 101, Method: "tools/call", Params: map[string]interface{}{"name": "charge_100", "arguments": map[string]interface{}{"order_id": 1}}}
+	resp1, _ := leaseBudgetProxy.HandleJSONRPC(call1, subToken.Raw)
+	if resp1.Error != nil {
+		t.Fatalf("Expected call 1 to succeed, got: %v", resp1.Error)
+	}
+
+	// Call 2 ($1.00) -> OK
+	call2 := types.JSONRPCRequest{JSONRPC: "2.0", ID: 102, Method: "tools/call", Params: map[string]interface{}{"name": "charge_100", "arguments": map[string]interface{}{"order_id": 2}}}
+	resp2, _ := leaseBudgetProxy.HandleJSONRPC(call2, subToken.Raw)
+	if resp2.Error != nil {
+		t.Fatalf("Expected call 2 to succeed, got: %v", resp2.Error)
+	}
+
+	// Call 3 ($1.00) -> BLOCKED (per-lease spend exhausted)
+	call3 := types.JSONRPCRequest{JSONRPC: "2.0", ID: 103, Method: "tools/call", Params: map[string]interface{}{"name": "charge_100", "arguments": map[string]interface{}{"order_id": 3}}}
+	resp3, _ := leaseBudgetProxy.HandleJSONRPC(call3, subToken.Raw)
+	if resp3.Error == nil || resp3.Error.Code != -32004 {
+		t.Fatalf("Expected -32004 spend limit exhausted, got: %+v", resp3.Error)
+	}
 }

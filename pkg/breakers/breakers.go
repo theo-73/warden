@@ -90,6 +90,14 @@ func (sb *SpendBreaker) GetLimit() int64 {
 	return sb.budgetLimit
 }
 
+func (sb *SpendBreaker) LowerBudget(newLimitCents int64) {
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	if newLimitCents < sb.budgetLimit {
+		sb.budgetLimit = newLimitCents
+	}
+}
+
 type CallRecord struct {
 	ToolName      string
 	ArgumentsHash string

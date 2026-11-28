@@ -48,6 +48,7 @@ export class GatekeeperProxy extends EventEmitter {
   private _masterSecret: string;
   private _tools: Map<string, ToolHandler> = new Map();
   private _activeAbortControllers: Map<string | number, AbortController> = new Map();
+  private _leaseSpendBreakers: Map<string, SpendBreaker> = new Map();
 
   public get masterSecret(): string {
     return this._masterSecret;
@@ -135,6 +136,15 @@ export class GatekeeperProxy extends EventEmitter {
 
     // 3. State check: LOCKED or KILLED fail closed immediately
     if (this.stateMachine.state === 'LOCKED' || this.stateMachine.state === 'KILLED') {
+      this.emit('tool_call', {
+        id,
+        tool_name: toolName,
+        arguments: toolArgs,
+        cost_cents: 0,
+        decision: 'BLOCKED',
+        error: `Execution denied: system locked (${this.stateMachine.state})`,
+        timestamp: Date.now()
+      });
       return {
         allowed: false,
         response: makeJsonRpcError(id, WARDEN_ERRORS.ERR_STATE_LOCKED, {
@@ -147,6 +157,15 @@ export class GatekeeperProxy extends EventEmitter {
 
     // 4. Validate Lease Token
     if (!rawLeaseToken) {
+      this.emit('tool_call', {
+        id,
+        tool_name: toolName,
+        arguments: toolArgs,
+        cost_cents: 0,
+        decision: 'BLOCKED',
+        error: 'Execution denied: no capability lease token provided',
+        timestamp: Date.now()
+      });
       return {
         allowed: false,
         response: makeJsonRpcError(id, WARDEN_ERRORS.ERR_LEASE_INVALID, {
@@ -161,6 +180,15 @@ export class GatekeeperProxy extends EventEmitter {
     try {
       leaseToken = deserializeToken(rawLeaseToken);
     } catch {
+      this.emit('tool_call', {
+        id,
+        tool_name: toolName,
+        arguments: toolArgs,
+        cost_cents: 0,
+        decision: 'BLOCKED',
+        error: 'Execution denied: malformed capability lease wire format',
+        timestamp: Date.now()
+      });
       return {
         allowed: false,
         response: makeJsonRpcError(id, WARDEN_ERRORS.ERR_LEASE_INVALID, {
@@ -173,6 +201,15 @@ export class GatekeeperProxy extends EventEmitter {
 
     const verification = verifyLease(leaseToken, this._masterSecret);
     if (!verification.valid || !verification.effective) {
+      this.emit('tool_call', {
+        id,
+        tool_name: toolName,
+        arguments: toolArgs,
+        cost_cents: 0,
+        decision: 'BLOCKED',
+        error: `Execution denied: ${verification.reason || 'invalid lease'}`,
+        timestamp: Date.now()
+      });
       return {
         allowed: false,
         response: makeJsonRpcError(id, WARDEN_ERRORS.ERR_LEASE_INVALID, {
@@ -187,6 +224,15 @@ export class GatekeeperProxy extends EventEmitter {
 
     // 5. Tool Permission check against attenuated lease
     if (!effective.allowed_tools.has(toolName)) {
+      this.emit('tool_call', {
+        id,
+        tool_name: toolName,
+        arguments: toolArgs,
+        cost_cents: 0,
+        decision: 'BLOCKED',
+        error: `Execution denied: tool '${toolName}' not allowed by capability lease`,
+        timestamp: Date.now()
+      });
       return {
         allowed: false,
         response: makeJsonRpcError(id, WARDEN_ERRORS.ERR_TOOL_NOT_ALLOWED, {
@@ -201,6 +247,15 @@ export class GatekeeperProxy extends EventEmitter {
     // 6. STALE state check (mutations prohibited during stale heartbeat)
     if (this.stateMachine.state === 'STALE' && toolHandler.capability.mutates_state) {
       this.stateMachine.tripBreaker('HEARTBEAT_TIMEOUT', 'Mutation attempted during STALE heartbeat state');
+      this.emit('tool_call', {
+        id,
+        tool_name: toolName,
+        arguments: toolArgs,
+        cost_cents: 0,
+        decision: 'BLOCKED',
+        error: 'Execution denied: mutating action prohibited in STALE heartbeat state',
+        timestamp: Date.now()
+      });
       return {
         allowed: false,
         response: makeJsonRpcError(id, WARDEN_ERRORS.ERR_MUTATION_IN_STALE_STATE),
@@ -211,6 +266,15 @@ export class GatekeeperProxy extends EventEmitter {
 
     // Read-only caveat check
     if (effective.is_read_only && toolHandler.capability.mutates_state) {
+      this.emit('tool_call', {
+        id,
+        tool_name: toolName,
+        arguments: toolArgs,
+        cost_cents: 0,
+        decision: 'BLOCKED',
+        error: 'Execution denied: lease is constrained to read-only',
+        timestamp: Date.now()
+      });
       return {
         allowed: false,
         response: makeJsonRpcError(id, WARDEN_ERRORS.ERR_STATE_LOCKED, {
@@ -228,6 +292,15 @@ export class GatekeeperProxy extends EventEmitter {
     );
     if (!schemaCheck.valid) {
       this.stateMachine.tripBreaker('SCHEMA_DRIFT', `Tool '${toolName}' description drifted from pinned grant hash`);
+      this.emit('tool_call', {
+        id,
+        tool_name: toolName,
+        arguments: toolArgs,
+        cost_cents: 0,
+        decision: 'BLOCKED',
+        error: `Execution denied: tool '${toolName}' schema drifted from pinned hash`,
+        timestamp: Date.now()
+      });
       return {
         allowed: false,
         response: makeJsonRpcError(id, WARDEN_ERRORS.ERR_SCHEMA_DRIFT, {
@@ -244,6 +317,15 @@ export class GatekeeperProxy extends EventEmitter {
     const loopCheck = this.repetitionBreaker.recordCall(toolName, toolArgs);
     if (loopCheck.isLoop) {
       this.stateMachine.tripBreaker('LOOP', `Identical consecutive calls to '${toolName}' threshold exceeded (${loopCheck.consecutiveCount})`);
+      this.emit('tool_call', {
+        id,
+        tool_name: toolName,
+        arguments: toolArgs,
+        cost_cents: 0,
+        decision: 'BLOCKED',
+        error: `Execution denied: recursive loop detected (${loopCheck.consecutiveCount} consecutive identical calls)`,
+        timestamp: Date.now()
+      });
       return {
         allowed: false,
         response: makeJsonRpcError(id, WARDEN_ERRORS.ERR_LOOP_DETECTED, {
@@ -255,13 +337,57 @@ export class GatekeeperProxy extends EventEmitter {
       };
     }
 
+    // Lookup or initialize per-lease spend breaker
+    const leaseId = leaseToken.payload.lease_id;
+    let leaseBreaker = this._leaseSpendBreakers.get(leaseId);
+    if (!leaseBreaker) {
+      leaseBreaker = new SpendBreaker(effective.spend_limit_cents);
+      this._leaseSpendBreakers.set(leaseId, leaseBreaker);
+    } else {
+      leaseBreaker.lowerBudget(effective.spend_limit_cents);
+    }
+
     // 9. Circuit Breaker: Spend Budget Check (Atomic Pre-Commit Reservation)
     const cost = toolHandler.estimate_cost
       ? toolHandler.estimate_cost(toolArgs)
       : (toolHandler.cost_cents || 0);
 
-    if (cost > effective.spend_limit_cents || !this.spendBreaker.reserve(cost)) {
-      this.stateMachine.tripBreaker('SPEND', `Action cost (${cost}c) exceeds remaining spend limit (${this.spendBreaker.remainingBudgetCents}c)`);
+    // Check per-lease budget reservation
+    if (!leaseBreaker.reserve(cost)) {
+      this.stateMachine.tripBreaker('SPEND', `Action cost (${cost}c) exceeds remaining lease budget (${leaseBreaker.remainingBudgetCents}c)`);
+      this.emit('tool_call', {
+        id,
+        tool_name: toolName,
+        arguments: toolArgs,
+        cost_cents: cost,
+        decision: 'BLOCKED',
+        error: `Action cost (${cost}c) exceeds remaining lease budget (${leaseBreaker.remainingBudgetCents}c)`,
+        timestamp: Date.now()
+      });
+      return {
+        allowed: false,
+        response: makeJsonRpcError(id, WARDEN_ERRORS.ERR_BUDGET_EXCEEDED, {
+          attempted_cost: cost,
+          remaining_budget: leaseBreaker.remainingBudgetCents
+        }),
+        cost_cents: 0,
+        state_after: this.stateMachine.state
+      };
+    }
+
+    // Check global gateway spend reservation
+    if (!this.spendBreaker.reserve(cost)) {
+      leaseBreaker.release(cost); // Release lease reservation
+      this.stateMachine.tripBreaker('SPEND', `Action cost (${cost}c) exceeds global gateway budget (${this.spendBreaker.remainingBudgetCents}c)`);
+      this.emit('tool_call', {
+        id,
+        tool_name: toolName,
+        arguments: toolArgs,
+        cost_cents: cost,
+        decision: 'BLOCKED',
+        error: `Action cost (${cost}c) exceeds global gateway budget (${this.spendBreaker.remainingBudgetCents}c)`,
+        timestamp: Date.now()
+      });
       return {
         allowed: false,
         response: makeJsonRpcError(id, WARDEN_ERRORS.ERR_BUDGET_EXCEEDED, {
@@ -284,7 +410,8 @@ export class GatekeeperProxy extends EventEmitter {
       const result = await toolHandler.handler(toolArgs, abortCtrl.signal);
       this._activeAbortControllers.delete(id);
 
-      // Commit spend upon successful execution
+      // Commit spend upon successful execution on both lease and global breakers
+      leaseBreaker.commit(cost);
       this.spendBreaker.commit(cost);
 
       this.emit('tool_call', {
@@ -304,7 +431,8 @@ export class GatekeeperProxy extends EventEmitter {
       };
     } catch (err: unknown) {
       this._activeAbortControllers.delete(id);
-      this.spendBreaker.release(cost); // Release reservation on failure
+      leaseBreaker.release(cost); // Release reservations on failure
+      this.spendBreaker.release(cost);
       const errMsg = err instanceof Error ? err.message : String(err);
 
       // Record error for error burst breaker

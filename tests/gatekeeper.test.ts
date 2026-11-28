@@ -147,4 +147,88 @@ test('Gatekeeper MCP Proxy Interception Pipeline', async (t) => {
     assert.equal(res.response.error?.code, -32005); // ERR_LOOP_DETECTED
     assert.equal(loopProxy.stateMachine.state, 'LOCKED');
   });
+
+  await t.test('enforces cumulative per-lease spend cap independently of global gateway budget', async () => {
+    const multiSpendProxy = new GatekeeperProxy({
+      masterSecret: MASTER_SECRET,
+      initialBudgetLimitCents: 1000 // $10.00 global budget
+    });
+
+    const mockToolCap: ToolCapability = {
+      name: 'charge_item',
+      reads_untrusted: false,
+      touches_sensitive: true,
+      mutates_state: true
+    };
+    multiSpendProxy.registerTool({
+      capability: mockToolCap,
+      cost_cents: 100, // $1.00 each
+      handler: async () => ({ success: true })
+    });
+
+    // Subagent has a tightly constrained lease for only 200 cents ($2.00)
+    const subLease = issueLease(MASTER_SECRET, {
+      allowed_tools: ['charge_item'],
+      budget_cents: 200,
+      ttl_seconds: 300
+    });
+
+    // Call 1: $1.00 -> OK ($1.00 spent on lease, $1.00 left)
+    const res1 = await multiSpendProxy.handleRequest({
+      jsonrpc: '2.0',
+      id: 201,
+      method: 'tools/call',
+      params: { name: 'charge_item', arguments: { item: 1 } }
+    }, subLease.raw);
+    assert.equal(res1.allowed, true);
+
+    // Call 2: $1.00 -> OK ($2.00 spent on lease, $0.00 left)
+    const res2 = await multiSpendProxy.handleRequest({
+      jsonrpc: '2.0',
+      id: 202,
+      method: 'tools/call',
+      params: { name: 'charge_item', arguments: { item: 2 } }
+    }, subLease.raw);
+    assert.equal(res2.allowed, true);
+
+    // Call 3: $1.00 -> BLOCKED! Sub-lease budget exhausted!
+    // Global gateway still has $8.00 remaining, but sub-lease cannot leak
+    const res3 = await multiSpendProxy.handleRequest({
+      jsonrpc: '2.0',
+      id: 203,
+      method: 'tools/call',
+      params: { name: 'charge_item', arguments: { item: 3 } }
+    }, subLease.raw);
+    assert.equal(res3.allowed, false);
+    assert.equal(res3.response.error?.code, -32004); // ERR_BUDGET_EXCEEDED
+    assert.match(res3.response.error?.message || '', /spend limit/i);
+  });
+
+  await t.test('emits tool_call with BLOCKED decision and error rationale when request is rejected', async () => {
+    const testProxy = new GatekeeperProxy({
+      masterSecret: MASTER_SECRET,
+      initialBudgetLimitCents: 500
+    });
+
+    testProxy.registerTool({
+      capability: readToolCap,
+      handler: async () => ({})
+    });
+
+    const events: any[] = [];
+    testProxy.on('tool_call', (evt) => events.push(evt));
+
+    // Execute with missing lease token
+    await testProxy.handleRequest({
+      jsonrpc: '2.0',
+      id: 301,
+      method: 'tools/call',
+      params: { name: 'read_status', arguments: {} }
+    });
+
+    assert.equal(events.length, 1);
+    assert.equal(events[0].decision, 'BLOCKED');
+    assert.equal(events[0].tool_name, 'read_status');
+    assert.match(events[0].error, /lease token/i);
+  });
 });

@@ -1,0 +1,182 @@
+package audit
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/hackathon-raptors/warden/pkg/lease"
+	"github.com/hackathon-raptors/warden/pkg/types"
+)
+
+const GenesisHash = "0000000000000000000000000000000000000000000000000000000000000000"
+
+type HashChainedAuditLogger struct {
+	mu         sync.Mutex
+	filePath   string
+	lastHash   string
+	sequenceID int64
+}
+
+func NewAuditLogger(filePath string) (*HashChainedAuditLogger, error) {
+	logger := &HashChainedAuditLogger{
+		filePath: filePath,
+		lastHash: GenesisHash,
+	}
+
+	// Read existing file if present to initialize lastHash
+	f, err := os.Open(filePath)
+	if err == nil {
+		scanner := bufio.NewScanner(f)
+		for scanner.Scan() {
+			var entry types.AuditLogEntry
+			if err := json.Unmarshal(scanner.Bytes(), &entry); err == nil {
+				logger.lastHash = entry.EntryHash
+				logger.sequenceID = entry.SequenceID
+			}
+		}
+		_ = f.Close()
+	}
+
+	return logger, nil
+}
+
+func (l *HashChainedAuditLogger) LogEvent(
+	eventType string,
+	leaseID string,
+	payload map[string]interface{},
+) (*types.AuditLogEntry, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.sequenceID++
+	now := time.Now().UnixMilli()
+
+	canonical := map[string]interface{}{
+		"sequence_id":     l.sequenceID,
+		"timestamp":       now,
+		"prev_entry_hash": l.lastHash,
+		"event_type":      eventType,
+		"lease_id":        leaseID,
+		"payload":         payload,
+	}
+
+	b, err := json.Marshal(canonical)
+	if err != nil {
+		return nil, err
+	}
+
+	entryHash := lease.ComputeSHA256(b)
+
+	entry := &types.AuditLogEntry{
+		SequenceID:    l.sequenceID,
+		Timestamp:     now,
+		PrevEntryHash: l.lastHash,
+		EventType:     eventType,
+		LeaseID:       leaseID,
+		Payload:       payload,
+		EntryHash:     entryHash,
+	}
+
+	f, err := os.OpenFile(l.filePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	entryJSON, _ := json.Marshal(entry)
+	if _, err := f.Write(append(entryJSON, '\n')); err != nil {
+		return nil, err
+	}
+
+	l.lastHash = entryHash
+	return entry, nil
+}
+
+type VerificationResult struct {
+	Valid               bool   `json:"valid"`
+	TotalEntries        int64  `json:"total_entries"`
+	CorruptedSequenceID int64  `json:"corrupted_sequence_id,omitempty"`
+	Reason              string `json:"reason,omitempty"`
+	HeadHash            string `json:"head_hash,omitempty"`
+}
+
+func VerifyAuditChain(filePath string) VerificationResult {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return VerificationResult{Valid: false, Reason: fmt.Sprintf("cannot open log file: %v", err)}
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	var expectedPrev = GenesisHash
+	var count int64 = 0
+
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		count++
+		var entry types.AuditLogEntry
+		if err := json.Unmarshal(line, &entry); err != nil {
+			return VerificationResult{Valid: false, CorruptedSequenceID: count, Reason: "corrupted JSON line"}
+		}
+
+		if entry.SequenceID != count {
+			return VerificationResult{Valid: false, CorruptedSequenceID: count, Reason: fmt.Sprintf("sequence ID gap: expected %d, got %d", count, entry.SequenceID)}
+		}
+
+		if entry.PrevEntryHash != expectedPrev {
+			return VerificationResult{Valid: false, CorruptedSequenceID: count, Reason: fmt.Sprintf("hash link mismatch at sequence %d", count)}
+		}
+
+		canonical := map[string]interface{}{
+			"sequence_id":     entry.SequenceID,
+			"timestamp":       entry.Timestamp,
+			"prev_entry_hash": entry.PrevEntryHash,
+			"event_type":      entry.EventType,
+			"lease_id":        entry.LeaseID,
+			"payload":         entry.Payload,
+		}
+		b, _ := json.Marshal(canonical)
+		recalculated := lease.ComputeSHA256(b)
+		if recalculated != entry.EntryHash {
+			return VerificationResult{Valid: false, CorruptedSequenceID: count, Reason: fmt.Sprintf("tampered payload detected at sequence %d", count)}
+		}
+
+		expectedPrev = entry.EntryHash
+	}
+
+	return VerificationResult{
+		Valid:        true,
+		TotalEntries: count,
+		HeadHash:     expectedPrev,
+	}
+}
+
+func ReplayAuditLog(filePath string, onStep func(entry types.AuditLogEntry)) ([]types.AuditLogEntry, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	var entries []types.AuditLogEntry
+
+	for scanner.Scan() {
+		var entry types.AuditLogEntry
+		if err := json.Unmarshal(scanner.Bytes(), &entry); err == nil {
+			entries = append(entries, entry)
+			if onStep != nil {
+				onStep(entry)
+			}
+		}
+	}
+
+	return entries, nil
+}

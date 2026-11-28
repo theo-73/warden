@@ -121,6 +121,7 @@ export const MONITOR_HTML = `<!DOCTYPE html>
     .log-decision-ALLOWED { color: var(--green); font-weight: 600; min-width: 70px; }
     .log-decision-BLOCKED { color: var(--crimson); font-weight: 700; min-width: 70px; }
     .log-decision-HALTED { color: #ff4444; font-weight: 700; min-width: 70px; }
+    .log-decision-INFO { color: #38bdf8; font-weight: 600; min-width: 70px; }
     .log-meta { color: #8892b0; flex: 1; word-break: break-all; }
 
     /* Modal styling */
@@ -239,11 +240,27 @@ export const MONITOR_HTML = `<!DOCTYPE html>
       row.dataset.decision = decision;
       row.dataset.text = (tool + ' ' + decision + ' ' + meta).toLowerCase();
 
-      row.innerHTML = 
-        '<span class="log-time">' + time + '</span>' +
-        '<span class="log-tool">' + tool + '</span>' +
-        '<span class="log-decision-' + decision + '">' + decision + '</span>' +
-        '<span class="log-meta">' + meta + '</span>';
+      // Secure DOM textContent construction to prevent Stored XSS
+      const timeSpan = document.createElement('span');
+      timeSpan.className = 'log-time';
+      timeSpan.textContent = time;
+
+      const toolSpan = document.createElement('span');
+      toolSpan.className = 'log-tool';
+      toolSpan.textContent = tool;
+
+      const decisionSpan = document.createElement('span');
+      decisionSpan.className = 'log-decision-' + decision;
+      decisionSpan.textContent = decision;
+
+      const metaSpan = document.createElement('span');
+      metaSpan.className = 'log-meta';
+      metaSpan.textContent = meta;
+
+      row.appendChild(timeSpan);
+      row.appendChild(toolSpan);
+      row.appendChild(decisionSpan);
+      row.appendChild(metaSpan);
 
       applyFilterToRow(row);
       terminal.prepend(row);
@@ -311,11 +328,27 @@ export const MONITOR_HTML = `<!DOCTYPE html>
     function openKillModal() { document.getElementById('kill-modal').style.display = 'flex'; }
     function closeKillModal() { document.getElementById('kill-modal').style.display = 'none'; }
 
+    // Modal dismissal via Escape key and backdrop click
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeKillModal();
+    });
+    document.getElementById('kill-modal').addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeKillModal();
+    });
+
     async function confirmKill() {
       closeKillModal();
       btnKill.disabled = true;
+      const prevHtml = btnKill.innerHTML;
       btnKill.innerHTML = '<span>⏳</span> TERMINATING...';
-      await fetch('/api/kill', { method: 'POST' });
+      try {
+        const res = await fetch('/api/kill', { method: 'POST' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+      } catch (err) {
+        btnKill.disabled = false;
+        btnKill.innerHTML = prevHtml;
+        alert('Failed to trigger kill switch: ' + (err instanceof Error ? err.message : String(err)));
+      }
     }
 
     async function resumeSession() {

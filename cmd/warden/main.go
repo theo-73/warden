@@ -266,10 +266,11 @@ func runSandbox(args []string) {
 
 	if job != nil {
 		if err := job.AssignProcess(cmd); err != nil {
-			fmt.Printf("⚠️  Failed to assign process to Job Object: %v\n", err)
-		} else {
-			fmt.Printf("🔒 Worker (PID %d) bound to Win32 Kernel Job Object!\n", cmd.Process.Pid)
+			_ = cmd.Process.Kill()
+			fmt.Fprintf(os.Stderr, "FATAL: Failed to assign worker process to Win32 Kernel Job Object: %v. Terminating agent (fail-closed).\n", err)
+			return
 		}
+		fmt.Printf("🔒 Worker (PID %d) bound to Win32 Kernel Job Object!\n", cmd.Process.Pid)
 	}
 
 	// Trap SIGINT / SIGTERM for instant atomic kill

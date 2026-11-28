@@ -67,6 +67,15 @@ func IssueLease(
 	return token, nil
 }
 
+func marshalCaveatCanonical(c types.Caveat) ([]byte, error) {
+	return json.Marshal(map[string]interface{}{
+		"applied_at": c.AppliedAt,
+		"applied_by": c.AppliedBy,
+		"type":       c.Type,
+		"value":      c.Value,
+	})
+}
+
 func AppendCaveat(existing *types.LeaseToken, caveat types.Caveat) (*types.LeaseToken, error) {
 	current := GetEffectivePermissions(existing)
 
@@ -120,7 +129,7 @@ func AppendCaveat(existing *types.LeaseToken, caveat types.Caveat) (*types.Lease
 		}
 	}
 
-	caveatBytes, err := json.Marshal(caveat)
+	caveatBytes, err := marshalCaveatCanonical(caveat)
 	if err != nil {
 		return nil, err
 	}
@@ -238,7 +247,7 @@ func VerifyLease(token *types.LeaseToken, masterSecret string) (bool, string, *t
 	rollingHMAC := ComputeHMAC([]byte(masterSecret), rootBytes)
 
 	for _, c := range p.Caveats {
-		cBytes, err := json.Marshal(c)
+		cBytes, err := marshalCaveatCanonical(c)
 		if err != nil {
 			return false, "failed to marshal caveat", nil
 		}

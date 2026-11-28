@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { computeHmac, computeSha256 } from './crypto.js';
+import { computeHmac, computeSha256, canonicalizeJson } from './crypto.js';
 import type { Caveat, LeaseToken, LeaseTokenPayload } from '../types.js';
 
 export interface EffectivePermissions {
@@ -36,15 +36,15 @@ export function issueLease(
     caveats: []
   };
 
-  // Base HMAC chain starts with root payload
-  const rootPayloadString = JSON.stringify({
+  // Base HMAC chain starts with root payload using canonical JSON
+  const rootPayloadString = canonicalizeJson({
+    allowed_tools: payload.allowed_tools,
+    created_at: payload.created_at,
     lease_id: payload.lease_id,
     owner_pubkey_hash: payload.owner_pubkey_hash,
-    created_at: payload.created_at,
-    ttl_seconds: payload.ttl_seconds,
     spend_limit_cents: payload.spend_limit_cents,
-    allowed_tools: payload.allowed_tools,
-    tool_schema_hashes: payload.tool_schema_hashes
+    tool_schema_hashes: payload.tool_schema_hashes,
+    ttl_seconds: payload.ttl_seconds
   });
 
   const rootHmac = computeHmac(masterSecret, rootPayloadString);
@@ -100,7 +100,7 @@ export function appendCaveat(
   // Cryptographic chaining: H_i = HMAC(H_{i-1}, caveat_payload)
   const caveatDigest = computeHmac(
     existingToken.hmac_chain,
-    JSON.stringify(caveat)
+    canonicalizeJson(caveat)
   );
 
   const updatedPayload: LeaseTokenPayload = {
@@ -163,22 +163,22 @@ export function verifyLease(
       return { valid: false, reason: 'Owner signature does not match master secret.' };
     }
 
-    // Reconstruct root HMAC
-    const rootPayloadString = JSON.stringify({
+    // Reconstruct root HMAC using canonical JSON
+    const rootPayloadString = canonicalizeJson({
+      allowed_tools: p.allowed_tools,
+      created_at: p.created_at,
       lease_id: p.lease_id,
       owner_pubkey_hash: p.owner_pubkey_hash,
-      created_at: p.created_at,
-      ttl_seconds: p.ttl_seconds,
       spend_limit_cents: p.spend_limit_cents,
-      allowed_tools: p.allowed_tools,
-      tool_schema_hashes: p.tool_schema_hashes
+      tool_schema_hashes: p.tool_schema_hashes,
+      ttl_seconds: p.ttl_seconds
     });
 
     let rollingHmac = computeHmac(masterSecret, rootPayloadString);
 
     // Verify each caveat in sequence
     for (const caveat of p.caveats) {
-      rollingHmac = computeHmac(rollingHmac, JSON.stringify(caveat));
+      rollingHmac = computeHmac(rollingHmac, canonicalizeJson(caveat));
     }
 
     // Compare with token HMAC chain

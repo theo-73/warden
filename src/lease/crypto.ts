@@ -12,9 +12,12 @@ export function canonicalizeJson(obj: unknown): string {
   if (Array.isArray(obj)) {
     return '[' + obj.map(canonicalizeJson).join(',') + ']';
   }
-  const keys = Object.keys(obj as Record<string, unknown>).sort();
+  const record = obj as Record<string, unknown>;
+  const keys = Object.keys(record)
+    .filter((k) => record[k] !== undefined)
+    .sort();
   const entries = keys.map(
-    (k) => `${JSON.stringify(k)}:${canonicalizeJson((obj as Record<string, unknown>)[k])}`
+    (k) => `${JSON.stringify(k)}:${canonicalizeJson(record[k])}`
   );
   return '{' + entries.join(',') + '}';
 }

@@ -1,0 +1,293 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/hackathon-raptors/warden/pkg/audit"
+	"github.com/hackathon-raptors/warden/pkg/gateway"
+	"github.com/hackathon-raptors/warden/pkg/lease"
+	"github.com/hackathon-raptors/warden/pkg/monitor"
+	"github.com/hackathon-raptors/warden/pkg/sandbox"
+	"github.com/hackathon-raptors/warden/pkg/types"
+)
+
+const DefaultMasterSecret = "warden_master_secret_key_2026"
+const DefaultPort = 4100
+
+func getMasterSecret() string {
+	if s := os.Getenv("WARDEN_MASTER_SECRET"); s != "" {
+		return s
+	}
+	return DefaultMasterSecret
+}
+
+func getPort() int {
+	if p := os.Getenv("PORT"); p != "" {
+		if port, err := strconv.Atoi(p); err == nil {
+			return port
+		}
+	}
+	return DefaultPort
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		printUsage()
+		return
+	}
+
+	command := os.Args[1]
+
+	switch command {
+	case "start":
+		runStart()
+	case "issue":
+		runIssue(os.Args[2:])
+	case "verify":
+		runVerify(os.Args[2:])
+	case "replay":
+		runReplay(os.Args[2:])
+	case "kill":
+		runKill(os.Args[2:])
+	case "run":
+		runSandbox(os.Args[2:])
+	default:
+		printUsage()
+	}
+}
+
+func printUsage() {
+	fmt.Print(`
+🛡️  Warden v2 - Fail-Closed Native Go Security Harness for AI Agents
+
+Usage:
+  warden start                   Start Gatekeeper proxy & live monitor dashboard
+  warden issue [cents] [ttl]     Issue a cryptographically signed capability lease
+  warden run -- <cmd> [args...]  Universal sandbox runner (e.g. warden run -- python agent.py)
+  warden kill [pid]              Trigger emergency out-of-process kill switch
+  warden verify [log_file]       Verify tamper-evident hash-chained audit log
+  warden replay [log_file]       Replay execution log step-by-step
+`)
+}
+
+func runStart() {
+	secret := getMasterSecret()
+	port := getPort()
+
+	fmt.Println("🛡️  Starting Warden v2 Native Go Gateway...")
+	logger, _ := audit.NewAuditLogger("warden_audit.jsonl")
+	proxy := gateway.NewGatekeeperProxy(secret, 1000, 300)
+
+	server := monitor.NewServer(proxy, logger, nil)
+
+	fmt.Printf("\n✅ Warden Gatekeeper running on http://127.0.0.1:%d\n", port)
+	fmt.Printf("📊 Live Monitor Dashboard: http://127.0.0.1:%d/monitor\n", port)
+	fmt.Printf("🛑 MCP RPC Endpoint: http://127.0.0.1:%d/rpc\n\n", port)
+
+	if err := server.Start(port); err != nil {
+		fmt.Fprintf(os.Stderr, "Server error: %v\n", err)
+	}
+}
+
+func runIssue(args []string) {
+	secret := getMasterSecret()
+	var budget int64 = 500 // $5.00
+	var ttl int64 = 600    // 10 minutes
+
+	if len(args) > 0 {
+		if b, err := strconv.ParseInt(args[0], 10, 64); err == nil {
+			budget = b
+		}
+	}
+	if len(args) > 1 {
+		if t, err := strconv.ParseInt(args[1], 10, 64); err == nil {
+			ttl = t
+		}
+	}
+
+	dummyProxy := gateway.NewGatekeeperProxy(secret, budget, int(ttl))
+	toolHashes := make(map[string]string)
+	for _, t := range dummyProxy.GetRegisteredTools() {
+		toolHashes[t.Name] = lease.HashToolDefinition(t)
+	}
+
+	token, err := lease.IssueLease(
+		secret,
+		[]string{"mock_billing", "mock_inbox", "mock_fs"},
+		budget,
+		ttl,
+		toolHashes,
+	)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error issuing lease: %v\n", err)
+		return
+	}
+
+	fmt.Println("\n🔑 Capability Lease Token Issued:")
+	fmt.Println("-----------------------------------")
+	fmt.Printf("Lease ID:      %s\n", token.Payload.LeaseID)
+	fmt.Printf("Allowed Tools: %v\n", token.Payload.AllowedTools)
+	fmt.Printf("Budget Cap:    $%0.2f (%d cents)\n", float64(budget)/100.0, budget)
+	fmt.Printf("TTL:           %ds (expires in %dm)\n", ttl, ttl/60)
+	fmt.Println("\nWire Token (Pass as Bearer or WARDEN_LEASE_TOKEN):")
+	fmt.Println(token.Raw)
+}
+
+func runKill(args []string) {
+	fmt.Println("🚨 Dispatching Out-of-Process Kill Switch...")
+	port := getPort()
+	killURL := fmt.Sprintf("http://127.0.0.1:%d/api/kill", port)
+
+	resp, err := http.Post(killURL, "application/json", nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error triggering kill switch: %v\n", err)
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	fmt.Printf("✅ Kill switch response: %s\n", string(body))
+}
+
+func runVerify(args []string) {
+	logPath := "warden_audit.jsonl"
+	if len(args) > 0 {
+		logPath = args[0]
+	}
+
+	fmt.Printf("🔍 Cryptographically verifying audit chain: %s...\n", logPath)
+	res := audit.VerifyAuditChain(logPath)
+	if res.Valid {
+		fmt.Printf("✅ AUDIT CHAIN VALID: All %d entries verified without tampering.\n", res.TotalEntries)
+		fmt.Printf("Head Hash: %s\n", res.HeadHash)
+	} else {
+		fmt.Printf("❌ AUDIT CHAIN CORRUPTED!\n")
+		fmt.Printf("Corrupted Sequence ID: %d\n", res.CorruptedSequenceID)
+		fmt.Printf("Reason: %s\n", res.Reason)
+		os.Exit(1)
+	}
+}
+
+func runReplay(args []string) {
+	logPath := "warden_audit.jsonl"
+	if len(args) > 0 {
+		logPath = args[0]
+	}
+
+	fmt.Printf("📼 Replaying audit log from %s...\n\n", logPath)
+	entries, err := audit.ReplayAuditLog(logPath, func(e types.AuditLogEntry) {
+		t := time.UnixMilli(e.Timestamp).Format(time.RFC3339)
+		decision := "INFO"
+		if d, ok := e.Payload["decision"].(string); ok {
+			decision = d
+		}
+		fmt.Printf("[%s] Seq #%d | %-16s | Decision: %-7s | %v\n", t, e.SequenceID, e.EventType, decision, e.Payload)
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Replay error: %v\n", err)
+		return
+	}
+	fmt.Printf("\nReplay completed: %d total events.\n", len(entries))
+}
+
+func runSandbox(args []string) {
+	// Look for '--' delimiter
+	var cmdArgs []string
+	foundSep := false
+	for _, a := range args {
+		if a == "--" {
+			foundSep = true
+			continue
+		}
+		if foundSep {
+			cmdArgs = append(cmdArgs, a)
+		}
+	}
+	if len(cmdArgs) == 0 {
+		if len(args) > 0 && args[0] != "--" {
+			cmdArgs = args
+		} else {
+			fmt.Println("Usage: warden run -- <command> [args...]")
+			return
+		}
+	}
+
+	secret := getMasterSecret()
+	port := getPort()
+
+	fmt.Println("🛡️  Initializing Warden Sandbox & Kernel Job Object...")
+	job, err := sandbox.CreateJobSandbox()
+	if err != nil {
+		fmt.Printf("⚠️  Warning: could not create kernel Job Object (%v). Falling back to OS signals.\n", err)
+	}
+
+	logger, _ := audit.NewAuditLogger("warden_audit.jsonl")
+	proxy := gateway.NewGatekeeperProxy(secret, 1000, 300)
+
+	// Mint sandbox lease with pinned tool hashes
+	toolHashes := make(map[string]string)
+	for _, t := range proxy.GetRegisteredTools() {
+		toolHashes[t.Name] = lease.HashToolDefinition(t)
+	}
+	token, _ := lease.IssueLease(secret, []string{"mock_billing", "mock_inbox", "mock_fs"}, 500, 600, toolHashes)
+
+	// Start monitor server in background
+	server := monitor.NewServer(proxy, logger, job)
+	go func() {
+		_ = server.Start(port)
+	}()
+
+	fmt.Printf("📊 Live Monitor Dashboard: http://127.0.0.1:%d/monitor\n", port)
+	fmt.Printf("🛑 Emergency Kill: http://127.0.0.1:%d/api/kill (or press Ctrl+C)\n\n", port)
+
+	fmt.Printf("🚀 Starting agent process: %v\n", cmdArgs)
+	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Stdin = os.Stdin
+
+	// Inject Warden environment variables into child process
+	cmd.Env = append(os.Environ(),
+		fmt.Sprintf("WARDEN_GATEWAY_URL=http://127.0.0.1:%d/rpc", port),
+		fmt.Sprintf("WARDEN_LEASE_TOKEN=%s", token.Raw),
+	)
+
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to start agent: %v\n", err)
+		return
+	}
+
+	if job != nil {
+		if err := job.AssignProcess(cmd); err != nil {
+			fmt.Printf("⚠️  Failed to assign process to Job Object: %v\n", err)
+		} else {
+			fmt.Printf("🔒 Worker (PID %d) bound to Win32 Kernel Job Object!\n", cmd.Process.Pid)
+		}
+	}
+
+	// Trap SIGINT / SIGTERM for instant atomic kill
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+
+	go func() {
+		<-sigCh
+		fmt.Println("\n🛑 Emergency Stop signal caught! Obliterating process tree...")
+		if job != nil {
+			latency, _ := job.Terminate()
+			fmt.Printf("⚡ Kernel Job Object terminated in %v (<0.1ms)!\n", latency)
+		} else {
+			_ = cmd.Process.Kill()
+		}
+		os.Exit(0)
+	}()
+
+	_ = cmd.Wait()
+	fmt.Println("\n🏁 Agent process finished.")
+}

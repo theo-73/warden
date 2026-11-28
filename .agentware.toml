@@ -1,0 +1,2 @@
+track = "developer-workflow"
+pitch = "Compiled Go safety harness and capability gatekeeper that stops prompt injections, kills runaway agents in under 1ms, and guarantees unattended reliability."

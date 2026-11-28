@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.log
+.env
+warden_audit.db
+warden_audit.jsonl
+coverage/
+*.exe
+warden.exe

@@ -1,0 +1,40 @@
+{
+  "name": "warden",
+  "version": "2.0.0",
+  "description": "Fail-closed safety harness and capability lifecycle gatekeeper for unattended AI agents",
+  "main": "dist/src/index.js",
+  "type": "module",
+  "bin": {
+    "warden": "./dist/bin/warden.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "tsx bin/warden.ts start",
+    "serve": "tsx bin/warden.ts serve",
+    "test": "tsx --test tests/lease.test.ts tests/state_breakers.test.ts tests/gatekeeper.test.ts tests/kill_switch.test.ts tests/audit_chain.test.ts tests/trap_pack.test.ts tests/mcp_server.test.ts",
+    "issue": "tsx bin/warden.ts issue",
+    "kill": "tsx bin/warden.ts kill",
+    "verify": "tsx bin/warden.ts verify",
+    "replay": "tsx bin/warden.ts replay",
+    "worker": "tsx examples/worker/devops_triage_agent.ts"
+  },
+  "keywords": [
+    "ai-agents",
+    "mcp",
+    "safety-harness",
+    "guardrails",
+    "capability-attenuation",
+    "kill-switch",
+    "audit-trail"
+  ],
+  "author": "Hackathon Raptors",
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "@types/node": "^22.10.1",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.1"
+  }
+}

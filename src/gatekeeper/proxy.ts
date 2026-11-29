@@ -458,8 +458,11 @@ export class GatekeeperProxy extends EventEmitter {
       if (actualCost !== cost) {
         leaseBreaker.release(cost);
         this.spendBreaker.release(cost);
-        leaseBreaker.reserve(actualCost);
-        this.spendBreaker.reserve(actualCost);
+        const leaseOk = leaseBreaker.reserve(actualCost);
+        const globalOk = this.spendBreaker.reserve(actualCost);
+        if (!leaseOk || !globalOk) {
+          this.stateMachine.tripBreaker('SPEND', `Action dynamic cost (${actualCost}c) exceeded remaining budget`);
+        }
       }
 
       // Commit spend upon successful execution on both lease and global breakers

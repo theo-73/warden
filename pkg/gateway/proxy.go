@@ -418,8 +418,11 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 	if actualCost != cost {
 		lb.Release(cost)
 		p.Spend.Release(cost)
-		lb.Reserve(actualCost)
-		p.Spend.Reserve(actualCost)
+		leaseOk := lb.Reserve(actualCost)
+		globalOk := p.Spend.Reserve(actualCost)
+		if !leaseOk || !globalOk {
+			p.StateMachine.TripBreaker("SPEND", fmt.Sprintf("Action dynamic cost (%dc) exceeded remaining budget", actualCost))
+		}
 	}
 
 	// Commit spend upon success on both lease & global breakers

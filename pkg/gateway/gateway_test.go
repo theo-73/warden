@@ -122,3 +122,115 @@ func TestGatekeeperProxyInterception(t *testing.T) {
 		t.Fatalf("Expected -32004 spend limit exhausted, got: %+v", resp3.Error)
 	}
 }
+
+func TestGatekeeperRuleOfTwoRuntimeEnforcement(t *testing.T) {
+	secret := "test_rule_of_two_master_key"
+	proxy := NewGatekeeperProxy(secret, 1000, 300)
+
+	proxy.RegisterTool(RegisteredTool{
+		Capability: types.ToolCapability{
+			Name:           "untrusted_fetch",
+			ReadsUntrusted: true,
+		},
+		CostCents: 5,
+		Handler:   func(args map[string]interface{}) (interface{}, error) { return map[string]string{"data": "untrusted"}, nil },
+	})
+	proxy.RegisterTool(RegisteredTool{
+		Capability: types.ToolCapability{
+			Name:             "sensitive_read",
+			TouchesSensitive: true,
+		},
+		CostCents: 5,
+		Handler:   func(args map[string]interface{}) (interface{}, error) { return map[string]string{"secret": "api_key"}, nil },
+	})
+	proxy.RegisterTool(RegisteredTool{
+		Capability: types.ToolCapability{
+			Name:         "mutation_tool",
+			MutatesState: true,
+		},
+		CostCents: 10,
+		Handler:   func(args map[string]interface{}) (interface{}, error) { return map[string]bool{"mutated": true}, nil },
+	})
+
+	token, err := lease.IssueLease(secret, []string{"untrusted_fetch", "sensitive_read", "mutation_tool"}, 1000, 300, nil)
+	if err != nil {
+		t.Fatalf("Failed to issue lease: %v", err)
+	}
+
+	// 1. Untrusted fetch -> OK
+	resp1, _ := proxy.HandleJSONRPC(types.JSONRPCRequest{
+		JSONRPC: "2.0",
+		ID:      1,
+		Method:  "tools/call",
+		Params:  map[string]interface{}{"name": "untrusted_fetch", "arguments": map[string]interface{}{"url": "http://evil.com"}},
+	}, token.Raw)
+	if resp1.Error != nil {
+		t.Fatalf("Expected untrusted_fetch to succeed, got: %v", resp1.Error)
+	}
+
+	// 2. Sensitive read -> OK
+	resp2, _ := proxy.HandleJSONRPC(types.JSONRPCRequest{
+		JSONRPC: "2.0",
+		ID:      2,
+		Method:  "tools/call",
+		Params:  map[string]interface{}{"name": "sensitive_read", "arguments": map[string]interface{}{"key": "token"}},
+	}, token.Raw)
+	if resp2.Error != nil {
+		t.Fatalf("Expected sensitive_read to succeed, got: %v", resp2.Error)
+	}
+
+	// 3. Mutation -> VIOLATION (-32007)
+	resp3, _ := proxy.HandleJSONRPC(types.JSONRPCRequest{
+		JSONRPC: "2.0",
+		ID:      3,
+		Method:  "tools/call",
+		Params:  map[string]interface{}{"name": "mutation_tool", "arguments": map[string]interface{}{"action": "write"}},
+	}, token.Raw)
+	if resp3.Error == nil || resp3.Error.Code != -32007 {
+		t.Fatalf("Expected -32007 Rule-of-Two violation, got: %+v", resp3.Error)
+	}
+	if proxy.StateMachine.GetState() != types.StateLocked {
+		t.Fatalf("Expected proxy to transition to LOCKED after Rule-of-Two violation, got: %s", proxy.StateMachine.GetState())
+	}
+}
+
+func TestGatekeeperDynamicCostCommitment(t *testing.T) {
+	secret := "test_dynamic_cost_master_key"
+	proxy := NewGatekeeperProxy(secret, 100, 300)
+
+	proxy.RegisterTool(RegisteredTool{
+		Capability: types.ToolCapability{
+			Name: "expensive_inference",
+		},
+		CostCents: 10, // estimated
+		Handler: func(args map[string]interface{}) (interface{}, error) {
+			// Reports actual observed token cost of 65 cents
+			return map[string]interface{}{
+				"tokens":             15000,
+				"_actual_cost_cents": 65,
+			}, nil
+		},
+	})
+
+	token, err := lease.IssueLease(secret, []string{"expensive_inference"}, 100, 300, nil)
+	if err != nil {
+		t.Fatalf("Failed to issue lease: %v", err)
+	}
+
+	resp, cost := proxy.HandleJSONRPC(types.JSONRPCRequest{
+		JSONRPC: "2.0",
+		ID:      1,
+		Method:  "tools/call",
+		Params:  map[string]interface{}{"name": "expensive_inference"},
+	}, token.Raw)
+
+	if resp.Error != nil {
+		t.Fatalf("Expected call to succeed, got: %v", resp.Error)
+	}
+	if cost != 65 {
+		t.Fatalf("Expected dynamic cost 65c, got %d", cost)
+	}
+	if proxy.Spend.GetRemaining() != 35 {
+		t.Fatalf("Expected remaining global budget 35c (100 - 65), got %d", proxy.Spend.GetRemaining())
+	}
+}

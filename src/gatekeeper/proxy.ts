@@ -5,6 +5,7 @@ import { RepetitionBreaker } from '../breakers/repetition.js';
 import { ErrorBurstBreaker } from '../breakers/error_burst.js';
 import { verifyLease, deserializeToken } from '../lease/token.js';
 import { verifyToolSchemaIntegrity } from './schema_pin.js';
+import { analyzeCapabilityGraph } from '../lease/capability_graph.js';
 import { WARDEN_ERRORS, makeJsonRpcError, makeJsonRpcSuccess } from './errors.js';
 import type {
   JSONRPCRequest,
@@ -49,6 +50,7 @@ export class GatekeeperProxy extends EventEmitter {
   private _tools: Map<string, ToolHandler> = new Map();
   private _activeAbortControllers: Map<string | number, AbortController> = new Map();
   private _leaseSpendBreakers: Map<string, SpendBreaker> = new Map();
+  private _sessionCapabilities: Map<string, ToolCapability[]> = new Map();
 
   public get masterSecret(): string {
     return this._masterSecret;
@@ -244,6 +246,39 @@ export class GatekeeperProxy extends EventEmitter {
       };
     }
 
+    // 5b. Rule-of-Two Runtime Blast Radius Enforcement
+    const leaseId = leaseToken.payload.lease_id;
+    const sessionCaps = this._sessionCapabilities.get(leaseId) || [];
+    const isMutation = toolHandler.capability.mutates_state && !['read', 'list', 'get', 'get_balance'].includes(String(toolArgs.action || ''));
+    const invocationCap: ToolCapability = {
+      ...toolHandler.capability,
+      mutates_state: isMutation
+    };
+
+    const projectedCaps = [...sessionCaps, invocationCap];
+    const ruleCheck = analyzeCapabilityGraph(projectedCaps);
+
+    if (ruleCheck.violates_rule_of_two && !effective.has_owner_override) {
+      this.stateMachine.tripBreaker('RULE_OF_TWO_VIOLATION', ruleCheck.reason || 'Rule of Two blast radius violation');
+      this.emit('tool_call', {
+        id,
+        tool_name: toolName,
+        arguments: toolArgs,
+        cost_cents: 0,
+        decision: 'BLOCKED',
+        error: `Execution denied: ${ruleCheck.reason}`,
+        timestamp: Date.now()
+      });
+      return {
+        allowed: false,
+        response: makeJsonRpcError(id, WARDEN_ERRORS.ERR_RULE_OF_TWO, {
+          contributing_tools: ruleCheck.contributing_tools
+        }),
+        cost_cents: 0,
+        state_after: this.stateMachine.state
+      };
+    }
+
     // 6. STALE state check (mutations prohibited during stale heartbeat)
     if (this.stateMachine.state === 'STALE' && toolHandler.capability.mutates_state) {
       this.stateMachine.tripBreaker('HEARTBEAT_TIMEOUT', 'Mutation attempted during STALE heartbeat state');
@@ -338,7 +373,6 @@ export class GatekeeperProxy extends EventEmitter {
     }
 
     // Lookup or initialize per-lease spend breaker
-    const leaseId = leaseToken.payload.lease_id;
     let leaseBreaker = this._leaseSpendBreakers.get(leaseId);
     if (!leaseBreaker) {
       leaseBreaker = new SpendBreaker(effective.spend_limit_cents);
@@ -410,15 +444,33 @@ export class GatekeeperProxy extends EventEmitter {
       const result = await toolHandler.handler(toolArgs, abortCtrl.signal);
       this._activeAbortControllers.delete(id);
 
+      // Record capability in session history upon successful execution
+      if (!sessionCaps.some(c => c.name === toolName && c.mutates_state === isMutation)) {
+        sessionCaps.push(invocationCap);
+        this._sessionCapabilities.set(leaseId, sessionCaps);
+      }
+
+      // Reconcile dynamic actual cost if reported by tool
+      const actualCost = typeof result === 'object' && result !== null && ('_actual_cost_cents' in (result as Record<string, unknown>) || 'actual_cost_cents' in (result as Record<string, unknown>))
+        ? Number((result as any)._actual_cost_cents ?? (result as any).actual_cost_cents)
+        : cost;
+
+      if (actualCost !== cost) {
+        leaseBreaker.release(cost);
+        this.spendBreaker.release(cost);
+        leaseBreaker.reserve(actualCost);
+        this.spendBreaker.reserve(actualCost);
+      }
+
       // Commit spend upon successful execution on both lease and global breakers
-      leaseBreaker.commit(cost);
-      this.spendBreaker.commit(cost);
+      leaseBreaker.commit(actualCost);
+      this.spendBreaker.commit(actualCost);
 
       this.emit('tool_call', {
         id,
         tool_name: toolName,
         arguments: toolArgs,
-        cost_cents: cost,
+        cost_cents: actualCost,
         decision: 'ALLOWED',
         timestamp: Date.now()
       });
@@ -426,7 +478,7 @@ export class GatekeeperProxy extends EventEmitter {
       return {
         allowed: true,
         response: makeJsonRpcSuccess(id, result),
-        cost_cents: cost,
+        cost_cents: actualCost,
         state_after: this.stateMachine.state
       };
     } catch (err: unknown) {

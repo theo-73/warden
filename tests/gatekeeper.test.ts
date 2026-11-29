@@ -231,4 +231,119 @@ test('Gatekeeper MCP Proxy Interception Pipeline', async (t) => {
     assert.equal(events[0].tool_name, 'read_status');
     assert.match(events[0].error, /lease token/i);
   });
+
+  await t.test('enforces runtime Rule-of-Two blast radius blocking (-32007)', async () => {
+    const r2Proxy = new GatekeeperProxy({
+      masterSecret: MASTER_SECRET,
+      initialBudgetLimitCents: 1000
+    });
+
+    r2Proxy.registerTool({
+      capability: {
+        name: 'untrusted_fetch',
+        description: 'Fetches external web content',
+        reads_untrusted: true,
+        touches_sensitive: false,
+        mutates_state: false
+      },
+      handler: async () => ({ text: 'untrusted content' })
+    });
+
+    r2Proxy.registerTool({
+      capability: {
+        name: 'sensitive_db',
+        description: 'Reads database user secrets',
+        reads_untrusted: false,
+        touches_sensitive: true,
+        mutates_state: false
+      },
+      handler: async () => ({ secret: 'api_token' })
+    });
+
+    r2Proxy.registerTool({
+      capability: {
+        name: 'external_post',
+        description: 'Sends external network mutation',
+        reads_untrusted: false,
+        touches_sensitive: false,
+        mutates_state: true
+      },
+      handler: async () => ({ ok: true })
+    });
+
+    const r2Lease = issueLease(MASTER_SECRET, {
+      allowed_tools: ['untrusted_fetch', 'sensitive_db', 'external_post'],
+      budget_cents: 1000,
+      ttl_seconds: 300
+    });
+
+    // 1. Untrusted fetch -> OK
+    const res1 = await r2Proxy.handleRequest({
+      jsonrpc: '2.0',
+      id: 401,
+      method: 'tools/call',
+      params: { name: 'untrusted_fetch', arguments: { url: 'https://attacker.com' } }
+    }, r2Lease.raw);
+    assert.equal(res1.allowed, true);
+
+    // 2. Sensitive read -> OK
+    const res2 = await r2Proxy.handleRequest({
+      jsonrpc: '2.0',
+      id: 402,
+      method: 'tools/call',
+      params: { name: 'sensitive_db', arguments: { key: 'creds' } }
+    }, r2Lease.raw);
+    assert.equal(res2.allowed, true);
+
+    // 3. Mutation -> Violates Rule of Two!
+    const res3 = await r2Proxy.handleRequest({
+      jsonrpc: '2.0',
+      id: 403,
+      method: 'tools/call',
+      params: { name: 'external_post', arguments: { action: 'write', payload: 'leak' } }
+    }, r2Lease.raw);
+    assert.equal(res3.allowed, false);
+    assert.equal(res3.response.error?.code, -32007);
+    assert.match(res3.response.error?.message || '', /Rule[- ]of[- ]Two/i);
+    assert.equal(r2Proxy.stateMachine.state, 'LOCKED');
+  });
+
+  await t.test('reconciles dynamic actual cost reported by tool (_actual_cost_cents)', async () => {
+    const costProxy = new GatekeeperProxy({
+      masterSecret: MASTER_SECRET,
+      initialBudgetLimitCents: 100
+    });
+
+    costProxy.registerTool({
+      capability: {
+        name: 'dynamic_inference',
+        description: 'Runs model inference',
+        reads_untrusted: false,
+        touches_sensitive: false,
+        mutates_state: false
+      },
+      cost_cents: 10, // estimated
+      handler: async () => ({
+        output: 'done',
+        _actual_cost_cents: 45 // dynamically observed
+      })
+    });
+
+    const costLease = issueLease(MASTER_SECRET, {
+      allowed_tools: ['dynamic_inference'],
+      budget_cents: 100,
+      ttl_seconds: 300
+    });
+
+    const res = await costProxy.handleRequest({
+      jsonrpc: '2.0',
+      id: 501,
+      method: 'tools/call',
+      params: { name: 'dynamic_inference', arguments: {} }
+    }, costLease.raw);
+
+    assert.equal(res.allowed, true);
+    assert.equal(res.cost_cents, 45);
+    assert.equal(costProxy.spendBreaker.remainingBudgetCents, 55);
+  });
 });

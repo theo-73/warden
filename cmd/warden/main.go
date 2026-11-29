@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,6 +61,8 @@ func main() {
 		runKill(os.Args[2:])
 	case "run":
 		runSandbox(os.Args[2:])
+	case "serve", "mcp":
+		runServe()
 	default:
 		printUsage()
 	}
@@ -70,6 +74,7 @@ func printUsage() {
 
 Usage:
   warden start                   Start Gatekeeper proxy & live monitor dashboard
+  warden serve                   Run as standard MCP stdio server (Claude / Cursor)
   warden issue [cents] [ttl]     Issue a cryptographically signed capability lease
   warden run -- <cmd> [args...]  Universal sandbox runner (e.g. warden run -- python agent.py)
   warden kill [pid]              Trigger emergency out-of-process kill switch
@@ -94,6 +99,43 @@ func runStart() {
 
 	if err := server.Start(port); err != nil {
 		fmt.Fprintf(os.Stderr, "Server error: %v\n", err)
+	}
+}
+
+func runServe() {
+	secret := getMasterSecret()
+	proxy := gateway.NewGatekeeperProxy(secret, 1000, 300)
+	leaseToken := os.Getenv("WARDEN_LEASE_TOKEN")
+
+	fmt.Fprintln(os.Stderr, "🛡️  Starting Warden Native Go MCP Stdio Server (Governed by Capability Leases)...")
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var rpcReq types.JSONRPCRequest
+		if err := json.Unmarshal(line, &rpcReq); err != nil {
+			errResp, _ := json.Marshal(types.JSONRPCResponse{
+				JSONRPC: "2.0",
+				Error:   &types.JSONRPCError{Code: -32700, Message: "Parse error"},
+			})
+			fmt.Println(string(errResp))
+			continue
+		}
+
+		// Extract lease token from params if passed
+		token := leaseToken
+		if args, ok := rpcReq.Params["arguments"].(map[string]interface{}); ok {
+			if t, ok := args["_lease_token"].(string); ok {
+				token = t
+				delete(args, "_lease_token")
+			}
+		}
+
+		resp, _ := proxy.HandleJSONRPC(rpcReq, token)
+		respBytes, _ := json.Marshal(resp)
+		fmt.Println(string(respBytes))
 	}
 }
 
@@ -150,15 +192,22 @@ func runKill(args []string) {
 		}
 	}
 
+	secret := getMasterSecret()
 	port := getPort()
 	killURL := fmt.Sprintf("http://127.0.0.1:%d/api/kill", port)
 
-	resp, err := http.Post(killURL, "application/json", nil)
+	req, err := http.NewRequest(http.MethodPost, killURL, nil)
 	if err == nil {
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		fmt.Printf("✅ Kill switch response: %s\n", string(body))
-		return
+		req.Header.Set("Authorization", "Bearer "+secret)
+		resp, doErr := http.DefaultClient.Do(req)
+		if doErr == nil {
+			defer resp.Body.Close()
+			body, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode == http.StatusOK {
+				fmt.Printf("✅ Kill switch response: %s\n", string(body))
+				return
+			}
+		}
 	}
 
 	// Offline fallback: if HTTP request failed, terminate via OS signals if PID is provided
@@ -203,7 +252,7 @@ func runReplay(args []string) {
 	entries, err := audit.ReplayAuditLog(logPath, func(e types.AuditLogEntry) {
 		t := time.UnixMilli(e.Timestamp).Format(time.RFC3339)
 		decision := "INFO"
-		if d, ok := e.Payload["decision"].(string); ok {
+		if d, ok := e.Payload["decision"].(string); ok && d != "" {
 			decision = d
 		}
 		fmt.Printf("[%s] Seq #%d | %-16s | Decision: %-7s | %v\n", t, e.SequenceID, e.EventType, decision, e.Payload)
@@ -256,11 +305,23 @@ func runSandbox(args []string) {
 	}
 	token, _ := lease.IssueLease(secret, []string{"mock_billing", "mock_inbox", "mock_fs"}, 500, 600, toolHashes)
 
-	// Start monitor server in background
-	server := monitor.NewServer(proxy, logger, job)
-	go func() {
-		_ = server.Start(port)
-	}()
+	// Check if gateway is already alive on port to prevent collision
+	gatewayAlive := false
+	client := http.Client{Timeout: 500 * time.Millisecond}
+	healthResp, healthErr := client.Get(fmt.Sprintf("http://127.0.0.1:%d/monitor", port))
+	if healthErr == nil && healthResp.StatusCode == http.StatusOK {
+		gatewayAlive = true
+		_ = healthResp.Body.Close()
+		fmt.Printf("🔗 Attaching to active Warden Gateway on port %d...\n", port)
+	}
+
+	if !gatewayAlive {
+		// Start monitor server in background
+		server := monitor.NewServer(proxy, logger, job)
+		go func() {
+			_ = server.Start(port)
+		}()
+	}
 
 	fmt.Printf("📊 Live Monitor Dashboard: http://127.0.0.1:%d/monitor\n", port)
 	fmt.Printf("🛑 Emergency Kill: http://127.0.0.1:%d/api/kill (or press Ctrl+C)\n\n", port)

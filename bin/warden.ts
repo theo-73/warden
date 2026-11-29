@@ -145,12 +145,23 @@ async function main() {
         tool_schema_hashes: toolHashes
       });
 
-      startMonitorServer({
-        port: PORT,
-        proxy,
-        killDaemon,
-        logger
-      });
+      let gatewayAlive = false;
+      try {
+        const check = await fetch(`http://127.0.0.1:${PORT}/monitor`, { signal: AbortSignal.timeout(400) });
+        if (check.ok) {
+          gatewayAlive = true;
+          console.log(`🔗 Attaching to active Warden Gateway on port ${PORT}...`);
+        }
+      } catch {}
+
+      if (!gatewayAlive) {
+        startMonitorServer({
+          port: PORT,
+          proxy,
+          killDaemon,
+          logger
+        });
+      }
 
       console.log(`📊 Live Monitor Dashboard: http://127.0.0.1:${PORT}/monitor`);
       console.log(`🛑 Emergency Kill: http://127.0.0.1:${PORT}/api/kill (or press Ctrl+C)\n`);
@@ -220,7 +231,8 @@ async function main() {
       console.log(`📼 Replaying audit log from ${logPath}...\n`);
       const entries = await replayAuditLog(logPath, (e) => {
         const time = new Date(e.timestamp).toISOString();
-        console.log(`[${time}] Seq #${e.sequence_id} | ${e.event_type.padEnd(16)} | Decision: ${e.payload.decision} | ${JSON.stringify(e.payload)}`);
+        const decision = (e.payload?.decision || 'INFO').padEnd(7);
+        console.log(`[${time}] Seq #${e.sequence_id} | ${e.event_type.padEnd(16)} | Decision: ${decision} | ${JSON.stringify(e.payload)}`);
       });
       console.log(`\nReplay finished: ${entries.length} total events.`);
       break;

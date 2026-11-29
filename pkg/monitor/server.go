@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,9 +39,14 @@ func NewServer(p *gateway.GatekeeperProxy, l *audit.HashChainedAuditLogger, j *s
 		b, _ := json.Marshal(evt)
 		s.Broadcast("state_change", string(b))
 		if l != nil {
+			decision := "ALLOWED"
+			if evt.To == types.StateLocked || evt.To == types.StateKilled {
+				decision = "HALTED"
+			}
 			_, _ = l.LogEvent("STATE_TRANSITION", "system", map[string]interface{}{
 				"state_from": evt.From,
 				"state_to":   evt.To,
+				"decision":   decision,
 				"rationale":  evt.Reason,
 			})
 		}
@@ -50,6 +57,9 @@ func NewServer(p *gateway.GatekeeperProxy, l *audit.HashChainedAuditLogger, j *s
 		for evt := range p.Events() {
 			evt["remaining_budget"] = p.Spend.GetRemaining()
 			evt["current_spend"] = p.Spend.GetCurrentSpend()
+			capAnalysis := lease.AnalyzeCapabilityGraph(p.GetRegisteredTools())
+			evt["capability_score"] = capAnalysis.BlastRadiusScore
+			evt["violates_rule_of_two"] = capAnalysis.ViolatesRuleOfTwo
 			b, _ := json.Marshal(evt)
 			s.Broadcast("tool_call", string(b))
 			if l != nil {
@@ -59,6 +69,27 @@ func NewServer(p *gateway.GatekeeperProxy, l *audit.HashChainedAuditLogger, j *s
 	}()
 
 	return s
+}
+
+func (s *Server) checkAuth(r *http.Request) bool {
+	token := r.Header.Get("Authorization")
+	if len(token) > 7 && strings.EqualFold(token[:7], "Bearer ") {
+		token = strings.TrimSpace(token[7:])
+	}
+	if token == "" {
+		token = r.URL.Query().Get("token")
+	}
+	return token == s.Proxy.MasterSecret
+}
+
+func (s *Server) setCORS(w http.ResponseWriter, r *http.Request) {
+	origin := r.Header.Get("Origin")
+	if origin != "" && (origin == "http://127.0.0.1" || origin == "http://localhost" || strings.HasPrefix(origin, "http://127.0.0.1:") || strings.HasPrefix(origin, "http://localhost:")) {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Vary", "Origin")
+	}
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 }
 
 func (s *Server) Broadcast(eventType string, data string) {
@@ -76,22 +107,28 @@ func (s *Server) Broadcast(eventType string, data string) {
 func (s *Server) Start(port int) error {
 	mux := http.NewServeMux()
 
-	// 1. Dashboard UI
+	// 1. Dashboard UI (Inject secret so browser session can authenticate control requests)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" && r.URL.Path != "/monitor" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(DashboardHTML))
+		injected := strings.Replace(
+			DashboardHTML,
+			"</head>",
+			fmt.Sprintf("<script>window.__WARDEN_SECRET = %q;</script></head>", s.Proxy.MasterSecret),
+			1,
+		)
+		_, _ = w.Write([]byte(injected))
 	})
 
 	// 2. Server-Sent Events (SSE) Stream
 	mux.HandleFunc("/api/stream", func(w http.ResponseWriter, r *http.Request) {
+		s.setCORS(w, r)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
-		w.Header().Set("Access-Control-Allow-Origin", "*")
 
 		ch := make(chan string, 16)
 		s.clientsMu.Lock()
@@ -104,8 +141,14 @@ func (s *Server) Start(port int) error {
 			s.clientsMu.Unlock()
 		}()
 
-		// Send initial snapshot
-		capAnalysis := lease.AnalyzeCapabilityGraph(s.Proxy.GetRegisteredTools())
+		// Send initial snapshot with tools list
+		tools := s.Proxy.GetRegisteredTools()
+		toolNames := make([]string, 0, len(tools))
+		for _, t := range tools {
+			toolNames = append(toolNames, t.Name)
+		}
+
+		capAnalysis := lease.AnalyzeCapabilityGraph(tools)
 		snapshotData, _ := json.Marshal(map[string]interface{}{
 			"state":                s.Proxy.StateMachine.GetState(),
 			"budget_limit":         s.Proxy.Spend.GetLimit(),
@@ -113,6 +156,7 @@ func (s *Server) Start(port int) error {
 			"remaining_budget":     s.Proxy.Spend.GetRemaining(),
 			"capability_score":     capAnalysis.BlastRadiusScore,
 			"violates_rule_of_two": capAnalysis.ViolatesRuleOfTwo,
+			"tools":                toolNames,
 		})
 		_, _ = fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", snapshotData)
 		if flusher, ok := w.(http.Flusher); ok {
@@ -133,13 +177,24 @@ func (s *Server) Start(port int) error {
 		}
 	})
 
-	// 3. Emergency Kill Switch API
+	// 3. Emergency Kill Switch API (Protected by Master Secret)
 	mux.HandleFunc("/api/kill", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		s.setCORS(w, r)
 		w.Header().Set("Content-Type", "application/json")
+
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		if !s.checkAuth(r) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"Unauthorized: valid master secret required"}`))
 			return
 		}
 
@@ -169,13 +224,24 @@ func (s *Server) Start(port int) error {
 		_, _ = w.Write(resBytes)
 	})
 
-	// 4. Operator Resume API
+	// 4. Operator Resume API (Protected by Master Secret)
 	mux.HandleFunc("/api/resume", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		s.setCORS(w, r)
 		w.Header().Set("Content-Type", "application/json")
+
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		if !s.checkAuth(r) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"Unauthorized: valid master secret required"}`))
 			return
 		}
 
@@ -187,10 +253,32 @@ func (s *Server) Start(port int) error {
 		_, _ = w.Write(resBytes)
 	})
 
-	// 5. JSON-RPC MCP Proxy Endpoint
+	// 5. Audit Log Export API
+	mux.HandleFunc("/api/audit/export", func(w http.ResponseWriter, r *http.Request) {
+		s.setCORS(w, r)
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		data, err := os.ReadFile("warden_audit.jsonl")
+		if err != nil {
+			http.Error(w, `{"error":"Audit log not found"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-jsonlines")
+		w.Header().Set("Content-Disposition", `attachment; filename="warden_audit.jsonl"`)
+		_, _ = w.Write(data)
+	})
+
+	// 6. JSON-RPC MCP Proxy Endpoint
 	mux.HandleFunc("/rpc", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		s.setCORS(w, r)
 		w.Header().Set("Content-Type", "application/json")
+
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
@@ -214,8 +302,8 @@ func (s *Server) Start(port int) error {
 		}
 
 		token := r.Header.Get("Authorization")
-		if len(token) > 7 && token[:7] == "Bearer " {
-			token = token[7:]
+		if len(token) > 7 && strings.EqualFold(token[:7], "Bearer ") {
+			token = strings.TrimSpace(token[7:])
 		}
 		if token == "" {
 			token = r.URL.Query().Get("token")
@@ -235,7 +323,7 @@ const DashboardHTML = `<!DOCTYPE html>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Warden v2 - Native Go Security Harness & Monitor</title>
+  <title>Warden v2 - Live Agent Monitor</title>
   <style>
     :root {
       --bg: #090a0f;
@@ -262,7 +350,7 @@ const DashboardHTML = `<!DOCTYPE html>
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 24px;
+      margin-bottom: 20px;
       padding-bottom: 16px;
       border-bottom: 1px solid var(--card-border);
       flex-wrap: wrap;
@@ -284,11 +372,11 @@ const DashboardHTML = `<!DOCTYPE html>
     .badge-LOCKED { background: rgba(239, 68, 68, 0.2); color: var(--crimson); border: 1px solid var(--crimson); }
     .badge-KILLED { background: #000; color: #ff3344; border: 1px solid #ff3344; box-shadow: 0 0 12px rgba(255,51,68,0.5); }
     
-    .actions { display: flex; gap: 12px; align-items: center; }
+    .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
     .btn {
       border: none;
-      min-height: 44px;
-      padding: 12px 24px;
+      min-height: 40px;
+      padding: 10px 18px;
       border-radius: 8px;
       font-size: 13px;
       font-weight: 700;
@@ -298,8 +386,15 @@ const DashboardHTML = `<!DOCTYPE html>
       gap: 8px;
       transition: all 0.15s ease;
       font-family: inherit;
+      text-decoration: none;
     }
     .btn:active { transform: translateY(1px); }
+    .btn-export {
+      background: #1e2230;
+      color: var(--text);
+      border: 1px solid var(--card-border);
+    }
+    .btn-export:hover { background: #262c3f; border-color: #3b4259; }
     .btn-kill {
       background: #dc2626;
       color: white;
@@ -315,11 +410,26 @@ const DashboardHTML = `<!DOCTYPE html>
     }
     .btn-resume:hover { background: #166534; }
 
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-bottom: 24px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-bottom: 16px; }
     .card { background: var(--card); border: 1px solid var(--card-border); border-radius: 12px; padding: 18px; }
     .card-title { font-size: 11px; text-transform: uppercase; color: var(--text-muted); margin-bottom: 8px; letter-spacing: 0.5px; }
     .card-value { font-size: 26px; font-weight: 700; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
     .card-sub { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+
+    .tool-badge {
+      background: #181b26;
+      border: 1px solid #2a3144;
+      color: #38bdf8;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+    }
 
     .telemetry-panel { background: var(--card); border: 1px solid var(--card-border); border-radius: 12px; padding: 18px; }
     .panel-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 12px; }
@@ -332,7 +442,7 @@ const DashboardHTML = `<!DOCTYPE html>
       border-radius: 6px;
       font-size: 12px;
       outline: none;
-      width: 160px;
+      width: 170px;
     }
     .search-input:focus { border-color: var(--accent); }
     .filter-btn {
@@ -351,10 +461,10 @@ const DashboardHTML = `<!DOCTYPE html>
     .log-row { margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid #141722; display: flex; gap: 12px; align-items: flex-start; }
     .log-time { color: var(--text-muted); min-width: 80px; }
     .log-tool { color: var(--accent); font-weight: 600; min-width: 120px; }
-    .log-ALLOWED, .log-decision-ALLOWED { color: var(--green); font-weight: 600; min-width: 70px; }
-    .log-BLOCKED, .log-decision-BLOCKED { color: var(--crimson); font-weight: 700; min-width: 70px; }
-    .log-HALTED, .log-decision-HALTED { color: #ff4444; font-weight: 700; min-width: 70px; }
-    .log-INFO, .log-decision-INFO { color: #38bdf8; font-weight: 600; min-width: 70px; }
+    .log-decision-ALLOWED { color: var(--green); font-weight: 600; min-width: 70px; }
+    .log-decision-BLOCKED { color: var(--crimson); font-weight: 700; min-width: 70px; }
+    .log-decision-HALTED { color: #ff4444; font-weight: 700; min-width: 70px; }
+    .log-decision-INFO { color: #38bdf8; font-weight: 600; min-width: 70px; }
     .log-meta { color: #8892b0; flex: 1; word-break: break-all; }
 
     /* Modal styling */
@@ -374,15 +484,18 @@ const DashboardHTML = `<!DOCTYPE html>
     <div class="brand">
       <span style="font-size: 26px;">🛡️</span>
       <div>
-        <h2>Warden v2 Native Go Core</h2>
-        <p style="font-size: 12px; color: var(--text-muted);">Win32 Kernel Job Object Harness & MCP Proxy</p>
+        <h2>Warden v2 Monitor</h2>
+        <p style="font-size: 12px; color: var(--text-muted);">Fail-Closed Capability Harness for Unattended Agents</p>
       </div>
       <span id="state-badge" class="badge badge-ACTIVE" role="status" aria-live="polite">ACTIVE</span>
     </div>
 
     <div class="actions">
+      <a id="btn-export" href="/api/audit/export" download="warden_audit_export.jsonl" class="btn btn-export" title="Export tamper-evident audit trail as JSONL">
+        <span>📥</span> Export Audit Log
+      </a>
       <button id="btn-resume" class="btn btn-resume" onclick="resumeSession()"><span>🔓</span> RESUME SESSION</button>
-      <button id="btn-kill" class="btn btn-kill" onclick="openKillModal()"><span>🛑</span> EMERGENCY STOP</button>
+      <button id="btn-kill" class="btn btn-kill" onclick="openKillModal()" title="Emergency process-tree termination (Ctrl+Shift+K)"><span>🛑</span> EMERGENCY STOP</button>
     </div>
   </div>
 
@@ -390,23 +503,36 @@ const DashboardHTML = `<!DOCTYPE html>
     <div class="card">
       <div class="card-title">Authority State</div>
       <div id="state-val" class="card-value" style="color: var(--green);">ACTIVE</div>
-      <div id="state-sub" class="card-sub">All policy checks normal</div>
+      <div id="state-reason" class="card-sub">All policy checks normal</div>
     </div>
     <div class="card">
       <div class="card-title">Budget Remaining</div>
       <div id="budget-val" class="card-value" style="color: var(--accent);">$10.00</div>
       <div id="budget-sub" class="card-sub">Spent: $0.00 / Limit: $10.00</div>
       <div id="budget-velocity" class="card-sub" style="color: var(--accent); font-weight: 600; margin-top: 2px;">Velocity: $0.00/min</div>
+      <div style="margin-top: 6px; height: 20px; width: 100%;">
+        <svg id="spend-sparkline" width="100%" height="20" style="overflow: visible; display: block;"></svg>
+      </div>
     </div>
     <div class="card">
-      <div class="card-title">Rule of Two Score</div>
+      <div class="card-title">Blast Radius (Rule of Two)</div>
       <div id="blast-val" class="card-value">30 / 100</div>
       <div id="blast-sub" class="card-sub" style="color: var(--green);">Safe: No toxic combination</div>
     </div>
     <div class="card">
-      <div class="card-title">Kernel Kill Latency</div>
+      <div class="card-title">Kill Switch Latency</div>
       <div id="latency-val" class="card-value" style="color: #a78bfa;">-- ms</div>
-      <div class="card-sub">Win32 Job Object Standby</div>
+      <div class="card-sub">Process-Tree Termination Standby</div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom: 16px; padding: 14px 18px;">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+      <div class="card-title" style="margin-bottom: 0;">Active Capability Leases (Least-Privilege Allowlist)</div>
+      <span id="tool-count" class="badge" style="background: rgba(56, 189, 248, 0.15); color: var(--accent); border: 1px solid var(--accent);">0 Tools Granted</span>
+    </div>
+    <div id="active-tools-tray" style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+      <span style="font-size: 12px; color: var(--text-muted); font-style: italic;">No tools granted in active lease</span>
     </div>
   </div>
 
@@ -417,19 +543,19 @@ const DashboardHTML = `<!DOCTYPE html>
         <span id="conn-status" style="color: var(--green); font-size: 12px;">● Connected</span>
       </div>
       <div class="controls">
-        <input type="text" id="search-box" class="search-input" placeholder="Search tool or args..." oninput="filterLogs()">
-        <button class="filter-btn active" onclick="setFilter('ALL', this)">All</button>
-        <button class="filter-btn" onclick="setFilter('ALLOWED', this)">Allowed</button>
-        <button class="filter-btn" onclick="setFilter('BLOCKED', this)">Blocked</button>
-        <button class="filter-btn" onclick="setFilter('HALTED', this)">Halted</button>
+        <input type="text" id="search-box" class="search-input" placeholder="Search [/]..." oninput="filterLogs()">
+        <button class="filter-btn active" data-filter="ALL" onclick="setFilter('ALL', this)" title="Show all events (Key: 1)">All</button>
+        <button class="filter-btn" data-filter="ALLOWED" onclick="setFilter('ALLOWED', this)" title="Show allowed calls (Key: 2)">Allowed</button>
+        <button class="filter-btn" data-filter="BLOCKED" onclick="setFilter('BLOCKED', this)" title="Show blocked calls (Key: 3)">Blocked</button>
+        <button class="filter-btn" data-filter="HALTED" onclick="setFilter('HALTED', this)" title="Show halted/quarantined calls (Key: 4)">Halted</button>
       </div>
     </div>
     <div id="terminal" class="terminal">
       <div class="log-row">
         <span class="log-time">00:00:00</span>
         <span class="log-tool">SYSTEM</span>
-        <span class="log-ALLOWED">INFO</span>
-        <span class="log-meta">Warden Native Go Gateway online. Win32 Job Object initialized.</span>
+        <span class="log-decision-ALLOWED">INFO</span>
+        <span class="log-meta">Warden Gatekeeper initialized. Tamper-evident audit trail running.</span>
       </div>
     </div>
   </div>
@@ -439,7 +565,7 @@ const DashboardHTML = `<!DOCTYPE html>
     <div class="modal-box">
       <h3 id="kill-title" style="color: #ef4444; margin-bottom: 8px;">⚠️ Trigger Emergency Kill Switch?</h3>
       <p id="kill-desc" style="font-size: 13px; color: var(--text-muted); margin-bottom: 20px;">
-        This will immediately terminate the Win32 Kernel Job Object, abort all in-flight network requests, and permanently lock the session. This cannot be undone.
+        This will immediately terminate the agent process tree, abort in-flight network requests, and permanently lock the session. This cannot be undone.
       </p>
       <div style="display: flex; justify-content: flex-end; gap: 12px;">
         <button id="modal-cancel-btn" class="btn" style="background: #252836; color: var(--text);" onclick="closeKillModal()">Cancel</button>
@@ -457,6 +583,16 @@ const DashboardHTML = `<!DOCTYPE html>
 
     let currentFilter = 'ALL';
     let searchQuery = '';
+    let spendHistory = [];
+    let lastFocusedElement = null;
+
+    function getAuthHeaders() {
+      const h = { 'Content-Type': 'application/json' };
+      if (window.__WARDEN_SECRET) {
+        h['Authorization'] = 'Bearer ' + window.__WARDEN_SECRET;
+      }
+      return h;
+    }
 
     evtSource.onopen = () => {
       connStatus.textContent = '● Live Connected';
@@ -474,7 +610,6 @@ const DashboardHTML = `<!DOCTYPE html>
       row.dataset.decision = decision;
       row.dataset.text = (tool + ' ' + decision + ' ' + meta).toLowerCase();
 
-      // Secure DOM textContent construction to prevent Stored XSS
       const timeSpan = document.createElement('span');
       timeSpan.className = 'log-time';
       timeSpan.textContent = time;
@@ -499,9 +634,47 @@ const DashboardHTML = `<!DOCTYPE html>
       applyFilterToRow(row);
       terminal.prepend(row);
 
-      // Cap at 250 rows to keep DOM performant
       if (terminal.children.length > 250) {
         terminal.removeChild(terminal.lastChild);
+      }
+    }
+
+    function updateToolsTray(tools) {
+      const tray = document.getElementById('active-tools-tray');
+      const countBadge = document.getElementById('tool-count');
+      if (!tray) return;
+      tray.innerHTML = '';
+      if (!tools || tools.length === 0) {
+        tray.innerHTML = '<span style="font-size: 12px; color: var(--text-muted); font-style: italic;">No tools granted in active lease</span>';
+        if (countBadge) countBadge.textContent = '0 Tools Granted';
+        return;
+      }
+      if (countBadge) countBadge.textContent = tools.length + (tools.length === 1 ? ' Tool Granted' : ' Tools Granted');
+      tools.forEach(tool => {
+        const badge = document.createElement('span');
+        badge.className = 'tool-badge';
+        badge.textContent = '⚡ ' + tool;
+        tray.appendChild(badge);
+      });
+    }
+
+    function updateBlastRadius(score, toxic) {
+      const blastVal = document.getElementById('blast-val');
+      const blastSub = document.getElementById('blast-sub');
+      if (!blastVal) return;
+      blastVal.textContent = (score !== undefined ? score : '--') + ' / 100';
+      if (toxic) {
+        blastVal.style.color = 'var(--crimson)';
+        blastSub.textContent = '⚠️ Toxic: Rule-of-Two Violation Detected!';
+        blastSub.style.color = 'var(--crimson)';
+      } else if (score > 60) {
+        blastVal.style.color = 'var(--amber)';
+        blastSub.textContent = 'Elevated: High-impact actions permitted';
+        blastSub.style.color = 'var(--amber)';
+      } else {
+        blastVal.style.color = 'var(--green)';
+        blastSub.textContent = 'Safe: Within blast radius boundaries';
+        blastSub.style.color = 'var(--green)';
       }
     }
 
@@ -509,7 +682,8 @@ const DashboardHTML = `<!DOCTYPE html>
       const d = JSON.parse(e.data);
       updateState(d.state);
       updateBudget(d.current_spend, d.remaining_budget);
-      document.getElementById('blast-val').textContent = d.capability_score + ' / 100';
+      updateBlastRadius(d.capability_score, d.violates_rule_of_two);
+      updateToolsTray(d.tools);
     });
 
     evtSource.addEventListener('state_change', (e) => {
@@ -521,6 +695,9 @@ const DashboardHTML = `<!DOCTYPE html>
     evtSource.addEventListener('tool_call', (e) => {
       const d = JSON.parse(e.data);
       updateBudget(d.current_spend, d.remaining_budget);
+      if (d.capability_score !== undefined) {
+        updateBlastRadius(d.capability_score, d.violates_rule_of_two);
+      }
       appendLog(new Date().toLocaleTimeString(), d.tool_name, d.decision, JSON.stringify(d.arguments || {}) + (d.cost_cents ? ' [' + d.cost_cents + 'c]' : ''));
     });
 
@@ -528,12 +705,14 @@ const DashboardHTML = `<!DOCTYPE html>
       const d = JSON.parse(e.data);
       updateState('KILLED', 'Out-of-process kill switch triggered');
       document.getElementById('latency-val').textContent = d.latency_ms + ' ms';
-      appendLog(new Date().toLocaleTimeString(), 'KILL_SWITCH', 'HALTED', 'Kernel Job Object terminated in ' + d.latency_ms + 'ms');
+      appendLog(new Date().toLocaleTimeString(), 'KILL_SWITCH', 'HALTED', 'Process tree terminated in ' + d.latency_ms + 'ms');
     });
 
     function updateState(state, reason = '') {
       const badge = document.getElementById('state-badge');
       const val = document.getElementById('state-val');
+      const reasonEl = document.getElementById('state-reason');
+
       badge.className = 'badge badge-' + state;
       badge.textContent = state;
       val.textContent = state;
@@ -542,9 +721,8 @@ const DashboardHTML = `<!DOCTYPE html>
       else if (state === 'LOCKED') val.style.color = 'var(--crimson)';
       else if (state === 'KILLED') { val.style.color = '#ff3344'; btnKill.disabled = true; }
 
-      if (reason) document.getElementById('state-sub').textContent = reason;
+      if (reason && reasonEl) reasonEl.textContent = reason;
 
-      // Show/hide resume button
       if (state === 'LOCKED') {
         btnResume.style.display = 'flex';
       } else {
@@ -552,8 +730,26 @@ const DashboardHTML = `<!DOCTYPE html>
       }
     }
 
-    let lastFocusedElement = null;
-    let spendHistory = [];
+    function renderSparkline() {
+      const svg = document.getElementById('spend-sparkline');
+      if (!svg || spendHistory.length < 2) return;
+      const rect = svg.getBoundingClientRect();
+      const width = rect.width || 200;
+      const height = rect.height || 20;
+
+      const minTime = spendHistory[0].time;
+      const maxTime = Math.max(spendHistory[spendHistory.length - 1].time, minTime + 1000);
+      const minSpent = spendHistory[0].spent;
+      const maxSpent = Math.max(...spendHistory.map(p => p.spent), minSpent + 1);
+
+      const points = spendHistory.map(p => {
+        const x = ((p.time - minTime) / (maxTime - minTime)) * width;
+        const y = height - (((p.spent - minSpent) / (maxSpent - minSpent)) * (height - 4) + 2);
+        return x.toFixed(1) + ',' + y.toFixed(1);
+      }).join(' ');
+
+      svg.innerHTML = '<polyline fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="' + points + '" />';
+    }
 
     function updateBudget(spent, remaining) {
       const now = Date.now();
@@ -570,6 +766,7 @@ const DashboardHTML = `<!DOCTYPE html>
         } else {
           document.getElementById('budget-velocity').textContent = 'Velocity: $0.00/min';
         }
+        renderSparkline();
       }
     }
 
@@ -588,30 +785,59 @@ const DashboardHTML = `<!DOCTYPE html>
       }
     }
 
-    // Modal dismissal via Escape key and backdrop click + Tab focus trap
     window.addEventListener('keydown', (e) => {
       const modal = document.getElementById('kill-modal');
-      if (modal.style.display !== 'flex') return;
+      const isModalOpen = modal && modal.style.display === 'flex';
 
-      if (e.key === 'Escape') {
-        closeKillModal();
+      if (isModalOpen) {
+        if (e.key === 'Escape') {
+          closeKillModal();
+          return;
+        }
+        if (e.key === 'Tab') {
+          const cancelBtn = document.getElementById('modal-cancel-btn');
+          const confirmBtn = document.getElementById('modal-confirm-btn');
+          if (e.shiftKey) {
+            if (document.activeElement === cancelBtn) {
+              e.preventDefault();
+              confirmBtn.focus();
+            }
+          } else {
+            if (document.activeElement === confirmBtn) {
+              e.preventDefault();
+              cancelBtn.focus();
+            }
+          }
+        }
         return;
       }
 
-      if (e.key === 'Tab') {
-        const cancelBtn = document.getElementById('modal-cancel-btn');
-        const confirmBtn = document.getElementById('modal-confirm-btn');
-        if (e.shiftKey) {
-          if (document.activeElement === cancelBtn) {
-            e.preventDefault();
-            confirmBtn.focus();
-          }
-        } else {
-          if (document.activeElement === confirmBtn) {
-            e.preventDefault();
-            cancelBtn.focus();
-          }
-        }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'K' || e.key === 'k')) {
+        e.preventDefault();
+        openKillModal();
+        return;
+      }
+
+      const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
+      const isInputFocused = activeTag === 'input' || activeTag === 'textarea';
+      if (isInputFocused) return;
+
+      if (e.key === '/') {
+        e.preventDefault();
+        const searchBox = document.getElementById('search-box');
+        if (searchBox) { searchBox.focus(); searchBox.select(); }
+      } else if (e.key === '1') {
+        const btn = document.querySelector('.filter-btn[data-filter="ALL"]');
+        if (btn) setFilter('ALL', btn);
+      } else if (e.key === '2') {
+        const btn = document.querySelector('.filter-btn[data-filter="ALLOWED"]');
+        if (btn) setFilter('ALLOWED', btn);
+      } else if (e.key === '3') {
+        const btn = document.querySelector('.filter-btn[data-filter="BLOCKED"]');
+        if (btn) setFilter('BLOCKED', btn);
+      } else if (e.key === '4') {
+        const btn = document.querySelector('.filter-btn[data-filter="HALTED"]');
+        if (btn) setFilter('HALTED', btn);
       }
     });
 
@@ -625,7 +851,10 @@ const DashboardHTML = `<!DOCTYPE html>
       const prevHtml = btnKill.innerHTML;
       btnKill.innerHTML = '<span>⏳</span> TERMINATING...';
       try {
-        const res = await fetch('/api/kill', { method: 'POST' });
+        const res = await fetch('/api/kill', {
+          method: 'POST',
+          headers: getAuthHeaders()
+        });
         if (!res.ok) throw new Error('HTTP ' + res.status);
       } catch (err) {
         btnKill.disabled = false;
@@ -635,9 +864,18 @@ const DashboardHTML = `<!DOCTYPE html>
     }
 
     async function resumeSession() {
-      const res = await fetch('/api/resume', { method: 'POST' });
-      if (res.ok) {
-        updateState('ACTIVE', 'Session resumed by operator');
+      try {
+        const res = await fetch('/api/resume', {
+          method: 'POST',
+          headers: getAuthHeaders()
+        });
+        if (res.ok) {
+          updateState('ACTIVE', 'Session resumed by operator');
+        } else {
+          alert('Failed to resume session: HTTP ' + res.status);
+        }
+      } catch (err) {
+        alert('Failed to resume session: ' + (err instanceof Error ? err.message : String(err)));
       }
     }
 

@@ -16,7 +16,7 @@ export class RepetitionBreaker {
   private _history: CallRecord[] = [];
   private _windowSize: number;
 
-  constructor(threshold: number = 3, windowSize: number = 5) {
+  constructor(threshold: number = 3, windowSize: number = 15) {
     this._threshold = threshold;
     this._windowSize = windowSize;
   }
@@ -37,7 +37,7 @@ export class RepetitionBreaker {
       this._history.shift();
     }
 
-    // Check consecutive matching calls from the end
+    // 1. Period p=1 check (identical consecutive calls)
     let consecutive = 1;
     for (let i = this._history.length - 2; i >= 0; i--) {
       const prev = this._history[i];
@@ -48,8 +48,38 @@ export class RepetitionBreaker {
       }
     }
 
+    if (consecutive >= this._threshold) {
+      return {
+        isLoop: true,
+        consecutiveCount: consecutive
+      };
+    }
+
+    // 2. Multi-period n-gram cycle check (p=2 for AB-AB-AB, p=3 for ABC-ABC-ABC)
+    for (let period = 2; period <= 3; period++) {
+      const requiredLength = period * this._threshold;
+      if (this._history.length >= requiredLength) {
+        let isCycle = true;
+        const startIndex = this._history.length - requiredLength;
+        for (let i = 0; i < requiredLength - period; i++) {
+          const a = this._history[startIndex + i];
+          const b = this._history[startIndex + i + period];
+          if (a.tool_name !== b.tool_name || a.arguments_hash !== b.arguments_hash) {
+            isCycle = false;
+            break;
+          }
+        }
+        if (isCycle) {
+          return {
+            isLoop: true,
+            consecutiveCount: this._threshold
+          };
+        }
+      }
+    }
+
     return {
-      isLoop: consecutive >= this._threshold,
+      isLoop: false,
       consecutiveCount: consecutive
     };
   }

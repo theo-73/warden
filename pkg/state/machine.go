@@ -66,8 +66,17 @@ func (sm *StateMachine) RecordHeartbeat() {
 		return
 	}
 	sm.lastHeartbeat = time.Now()
+}
+
+func (sm *StateMachine) SupervisorHeartbeat() {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if sm.current == types.StateKilled {
+		return
+	}
+	sm.lastHeartbeat = time.Now()
 	if sm.current == types.StateStale {
-		sm.transitionLocked(types.StateActive, "Heartbeat refreshed", nil)
+		sm.transitionLocked(types.StateActive, "Heartbeat refreshed by supervisor", nil)
 	}
 }
 

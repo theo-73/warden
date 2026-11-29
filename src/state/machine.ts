@@ -39,13 +39,21 @@ export class WardenStateMachine extends EventEmitter {
   }
 
   /**
-   * Heartbeat refresh from authorized source
+   * Heartbeat refresh from internal activity (keeps ACTIVE fresh, but cannot revive STALE)
    */
   public recordHeartbeat(): void {
     if (this._state === 'KILLED') return;
     this._lastHeartbeatMs = Date.now();
+  }
+
+  /**
+   * Only an external supervisor signal or authorized operator can revive a STALE session back to ACTIVE
+   */
+  public supervisorHeartbeat(): void {
+    if (this._state === 'KILLED') return;
+    this._lastHeartbeatMs = Date.now();
     if (this._state === 'STALE') {
-      this.transitionTo('ACTIVE', 'Heartbeat refreshed');
+      this.transitionTo('ACTIVE', 'Heartbeat refreshed by supervisor');
     }
   }
 
@@ -118,3 +126,5 @@ export class WardenStateMachine extends EventEmitter {
     this.removeAllListeners();
   }
 }
+
+export { WardenStateMachine as StateMachine };

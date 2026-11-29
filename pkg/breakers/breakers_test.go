@@ -92,6 +92,59 @@ func TestRepetitionBreaker(t *testing.T) {
 	}
 }
 
+func TestRepetitionBreakerAlternatingCycles(t *testing.T) {
+	// Period p=2 test: (toolA, toolB) repeated 3 times -> total 6 calls
+	rb2 := NewRepetitionBreaker(3)
+	calls2 := []struct {
+		tool string
+		args map[string]interface{}
+	}{
+		{"tool_a", map[string]interface{}{"id": 1}},
+		{"tool_b", map[string]interface{}{"id": 2}},
+		{"tool_a", map[string]interface{}{"id": 1}},
+		{"tool_b", map[string]interface{}{"id": 2}},
+		{"tool_a", map[string]interface{}{"id": 1}},
+	}
+	for i, c := range calls2 {
+		tripped, _ := rb2.RecordCall(c.tool, c.args)
+		if tripped {
+			t.Fatalf("Call %d unexpectedly tripped breaker early", i+1)
+		}
+	}
+	// 6th call completes 3 cycles of (tool_a, tool_b)
+	tripped, count := rb2.RecordCall("tool_b", map[string]interface{}{"id": 2})
+	if !tripped || count != 3 {
+		t.Fatalf("Expected period 2 alternating cycle to trip on 6th call, got tripped=%v, count=%d", tripped, count)
+	}
+
+	// Period p=3 test: (toolA, toolB, toolC) repeated 3 times -> total 9 calls
+	rb3 := NewRepetitionBreaker(3)
+	calls3 := []struct {
+		tool string
+		args map[string]interface{}
+	}{
+		{"tool_a", map[string]interface{}{"x": 1}},
+		{"tool_b", map[string]interface{}{"x": 2}},
+		{"tool_c", map[string]interface{}{"x": 3}},
+		{"tool_a", map[string]interface{}{"x": 1}},
+		{"tool_b", map[string]interface{}{"x": 2}},
+		{"tool_c", map[string]interface{}{"x": 3}},
+		{"tool_a", map[string]interface{}{"x": 1}},
+		{"tool_b", map[string]interface{}{"x": 2}},
+	}
+	for i, c := range calls3 {
+		tripped, _ := rb3.RecordCall(c.tool, c.args)
+		if tripped {
+			t.Fatalf("Call %d unexpectedly tripped breaker early", i+1)
+		}
+	}
+	// 9th call completes 3 cycles of (tool_a, tool_b, tool_c)
+	tripped, count = rb3.RecordCall("tool_c", map[string]interface{}{"x": 3})
+	if !tripped || count != 3 {
+		t.Fatalf("Expected period 3 cycle to trip on 9th call, got tripped=%v, count=%d", tripped, count)
+	}
+}
+
 func TestErrorBurstBreaker(t *testing.T) {
 	eb := NewErrorBurstBreaker(3, 10) // 3 errors in 10s
 

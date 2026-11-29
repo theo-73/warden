@@ -130,10 +130,11 @@ func (rb *RepetitionBreaker) RecordCall(toolName string, args map[string]interfa
 	}
 
 	rb.history = append(rb.history, record)
-	if len(rb.history) > 10 {
+	if len(rb.history) > 15 {
 		rb.history = rb.history[1:]
 	}
 
+	// 1. Period p=1 check (identical consecutive calls)
 	consecutive := 1
 	for i := len(rb.history) - 2; i >= 0; i-- {
 		prev := rb.history[i]
@@ -144,7 +145,31 @@ func (rb *RepetitionBreaker) RecordCall(toolName string, args map[string]interfa
 		}
 	}
 
-	return consecutive >= rb.threshold, consecutive
+	if consecutive >= rb.threshold {
+		return true, consecutive
+	}
+
+	// 2. Multi-period n-gram cycle check (p=2 for AB-AB-AB, p=3 for ABC-ABC-ABC)
+	for period := 2; period <= 3; period++ {
+		reqLen := period * rb.threshold
+		if len(rb.history) >= reqLen {
+			isCycle := true
+			startIdx := len(rb.history) - reqLen
+			for i := 0; i < reqLen-period; i++ {
+				a := rb.history[startIdx+i]
+				b := rb.history[startIdx+i+period]
+				if a.ToolName != b.ToolName || a.ArgumentsHash != b.ArgumentsHash {
+					isCycle = false
+					break
+				}
+			}
+			if isCycle {
+				return true, rb.threshold
+			}
+		}
+	}
+
+	return false, consecutive
 }
 
 type ErrorBurstBreaker struct {

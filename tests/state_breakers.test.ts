@@ -59,6 +59,43 @@ test('State Machine & Circuit Breakers', async (t) => {
     assert.equal(res.consecutiveCount, 1);
   });
 
+  await t.test('repetition breaker detects alternating n-gram cycles (A->B->A->B->A->B)', () => {
+    const breaker = new RepetitionBreaker(3);
+
+    // Sequence: A, B, A, B, A -> no trip yet
+    assert.equal(breaker.recordCall('tool_a', { id: 1 }).isLoop, false);
+    assert.equal(breaker.recordCall('tool_b', { id: 2 }).isLoop, false);
+    assert.equal(breaker.recordCall('tool_a', { id: 1 }).isLoop, false);
+    assert.equal(breaker.recordCall('tool_b', { id: 2 }).isLoop, false);
+    assert.equal(breaker.recordCall('tool_a', { id: 1 }).isLoop, false);
+
+    // 6th call completes 3 full repetitions of period 2: (A, B) x 3 -> TRIPS!
+    const res = breaker.recordCall('tool_b', { id: 2 });
+    assert.equal(res.isLoop, true);
+    assert.equal(res.consecutiveCount, 3);
+  });
+
+  await t.test('repetition breaker detects 3-tool alternating cycles (A->B->C x 3)', () => {
+    const breaker = new RepetitionBreaker(3);
+
+    // Cycle 1: A, B, C
+    assert.equal(breaker.recordCall('tool_a', {}).isLoop, false);
+    assert.equal(breaker.recordCall('tool_b', {}).isLoop, false);
+    assert.equal(breaker.recordCall('tool_c', {}).isLoop, false);
+
+    // Cycle 2: A, B, C
+    assert.equal(breaker.recordCall('tool_a', {}).isLoop, false);
+    assert.equal(breaker.recordCall('tool_b', {}).isLoop, false);
+    assert.equal(breaker.recordCall('tool_c', {}).isLoop, false);
+
+    // Cycle 3: A, B, C -> 9th call completes 3 cycles of (A, B, C) -> TRIPS!
+    assert.equal(breaker.recordCall('tool_a', {}).isLoop, false);
+    assert.equal(breaker.recordCall('tool_b', {}).isLoop, false);
+    const res = breaker.recordCall('tool_c', {});
+    assert.equal(res.isLoop, true);
+    assert.equal(res.consecutiveCount, 3);
+  });
+
   await t.test('spend breaker halts execution when budget cap is exceeded', () => {
     const spend = new SpendBreaker(500); // 500 cents ($5.00)
     assert.equal(spend.remainingBudgetCents, 500);

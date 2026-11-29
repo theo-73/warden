@@ -11,6 +11,8 @@ import { GatekeeperProxy } from '../src/gatekeeper/proxy.js';
 import { HashChainedAuditLogger } from '../src/audit/logger.js';
 import { startMonitorServer } from '../src/monitor/server.js';
 import { createMockBillingTool, createMockInboxTool, createMockFsTool } from '../src/tools/index.js';
+import { hashToolDefinition } from '../src/lease/crypto.js';
+import { spawn } from 'node:child_process';
 import { WardenMcpServer } from '../src/mcp/server.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 
@@ -78,10 +80,21 @@ async function main() {
       const ttl = Number(args[2] || 600);    // 10 minutes
       const tools = ['mock_billing', 'mock_inbox', 'mock_fs'];
 
+      // Compute tool schema hashes for mock tools matching Go's implementation
+      const billing = createMockBillingTool();
+      const inbox = createMockInboxTool();
+      const fs = createMockFsTool();
+      const toolHashes: Record<string, string> = {
+        mock_billing: hashToolDefinition(billing.capability),
+        mock_inbox: hashToolDefinition(inbox.capability),
+        mock_fs: hashToolDefinition(fs.capability)
+      };
+
       const token = issueLease(MASTER_SECRET, {
         allowed_tools: tools,
         budget_cents: budget,
-        ttl_seconds: ttl
+        ttl_seconds: ttl,
+        tool_schema_hashes: toolHashes
       });
 
       console.log('\n🔑 Capability Lease Token Issued:');
@@ -92,6 +105,85 @@ async function main() {
       console.log(`TTL:           ${ttl}s (expires in ${Math.round(ttl/60)}m)`);
       console.log('\nWire Token (Pass as Bearer or WARDEN_LEASE_TOKEN):');
       console.log(token.raw);
+      break;
+    }
+
+    case 'run': {
+      // Look for '--' delimiter
+      const runArgs = args.slice(1);
+      const sepIdx = runArgs.indexOf('--');
+      const cmdArgs = sepIdx !== -1 ? runArgs.slice(sepIdx + 1) : runArgs;
+
+      if (cmdArgs.length === 0) {
+        console.log('Usage: warden run -- <command> [args...]');
+        break;
+      }
+
+      console.log('🛡️  Starting Warden v2 Sandbox & Gatekeeper Proxy...');
+      const logger = new HashChainedAuditLogger('warden_audit.jsonl');
+      await logger.init();
+
+      const killDaemon = new KillDaemon();
+      const proxy = new GatekeeperProxy({
+        masterSecret: MASTER_SECRET,
+        initialBudgetLimitCents: 1000,
+        repetitionThreshold: 3
+      });
+
+      proxy.registerTool(createMockBillingTool());
+      proxy.registerTool(createMockInboxTool());
+      proxy.registerTool(createMockFsTool());
+
+      const toolHashes = Object.fromEntries(
+        proxy.getRegisteredTools().map(t => [t.name, hashToolDefinition(t)])
+      );
+
+      const token = issueLease(MASTER_SECRET, {
+        allowed_tools: ['mock_billing', 'mock_inbox', 'mock_fs'],
+        budget_cents: 500,
+        ttl_seconds: 600,
+        tool_schema_hashes: toolHashes
+      });
+
+      startMonitorServer({
+        port: PORT,
+        proxy,
+        killDaemon,
+        logger
+      });
+
+      console.log(`📊 Live Monitor Dashboard: http://127.0.0.1:${PORT}/monitor`);
+      console.log(`🛑 Emergency Kill: http://127.0.0.1:${PORT}/api/kill (or press Ctrl+C)\n`);
+      console.log(`🚀 Starting agent process: ${cmdArgs.join(' ')}`);
+
+      const child = spawn(cmdArgs[0], cmdArgs.slice(1), {
+        stdio: 'inherit',
+        shell: process.platform === 'win32',
+        env: {
+          ...process.env,
+          WARDEN_GATEWAY_URL: `http://127.0.0.1:${PORT}/rpc`,
+          WARDEN_LEASE_TOKEN: token.raw
+        }
+      });
+
+      if (child.pid) {
+        killDaemon.registerWorker(child.pid, cmdArgs[0]);
+      }
+
+      const onSignal = async () => {
+        console.log('\n🛑 Emergency Stop signal caught! Terminating process tree...');
+        if (child.pid) {
+          await killDaemon.executeKill(child.pid);
+        }
+        process.exit(0);
+      };
+
+      process.on('SIGINT', onSignal);
+      process.on('SIGTERM', onSignal);
+
+      child.on('exit', (code) => {
+        process.exit(code ?? 0);
+      });
       break;
     }
 
@@ -160,6 +252,7 @@ Warden v2 - Fail-closed safety harness for unattended AI agents
 
 Usage:
   warden start                 Start Gatekeeper proxy & live monitor dashboard
+  warden run -- <cmd> [args]   Universal sandbox runner (e.g. warden run -- python agent.py)
   warden serve                 Run as standard MCP server over stdio (Claude Desktop / Cursor)
   warden issue [cents] [ttl]   Issue a cryptographically signed capability lease token
   warden kill [pid]            Trigger emergency out-of-process kill switch

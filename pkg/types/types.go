@@ -87,3 +87,28 @@ type AuditLogEntry struct {
 	Payload       map[string]interface{} `json:"payload"`
 	EntryHash     string                 `json:"entry_hash"`
 }
+
+type SupervisorAction string
+
+const (
+	ActionHalt          SupervisorAction = "HALT"
+	ActionFreezeTool    SupervisorAction = "FREEZE_TOOL"
+	ActionReduceBudget  SupervisorAction = "REDUCE_BUDGET"
+	ActionShortenExpiry SupervisorAction = "SHORTEN_EXPIRY"
+)
+
+type SupervisorDecision struct {
+	Action             SupervisorAction `json:"action"`
+	TargetTool         string           `json:"target_tool,omitempty"`
+	ReducedBudgetCents int64            `json:"reduced_budget_cents,omitempty"`
+	ReducedTTLSeconds  int64            `json:"reduced_ttl_seconds,omitempty"`
+	Rationale          string           `json:"rationale"`
+	Confidence         float64          `json:"confidence"`
+}
+
+type SupervisorExecutionResult struct {
+	Success      bool             `json:"success"`
+	Action       SupervisorAction `json:"action"`
+	UpdatedToken *LeaseToken      `json:"updated_token,omitempty"`
+	Rationale    string           `json:"rationale"`
+}

@@ -28,6 +28,7 @@ type GatekeeperProxy struct {
 	StateMachine *state.StateMachine
 	Spend        *breakers.SpendBreaker
 	leaseSpend   map[string]*breakers.SpendBreaker
+	sessionCaps  map[string][]types.ToolCapability
 	Repetition   *breakers.RepetitionBreaker
 	ErrorBurst   *breakers.ErrorBurstBreaker
 	tools        map[string]RegisteredTool
@@ -40,10 +41,11 @@ func NewGatekeeperProxy(masterSecret string, initialBudgetCents int64, heartbeat
 		StateMachine: state.NewStateMachine(heartbeatTTL),
 		Spend:        breakers.NewSpendBreaker(initialBudgetCents),
 		leaseSpend:   make(map[string]*breakers.SpendBreaker),
+		sessionCaps:  make(map[string][]types.ToolCapability),
 		Repetition:   breakers.NewRepetitionBreaker(3),
 		ErrorBurst:   breakers.NewErrorBurstBreaker(5, 60),
 		tools:        make(map[string]RegisteredTool),
-		eventCh:      make(chan map[string]interface{}, 256),
+		eventCh:      make(chan map[string]interface{}, 4096),
 	}
 	RegisterDefaultMockTools(proxy)
 	return proxy
@@ -73,6 +75,12 @@ func (p *GatekeeperProxy) emit(evt map[string]interface{}) {
 	select {
 	case p.eventCh <- evt:
 	default:
+		// Block with timeout to prevent silent drop and corrupting audit chain
+		select {
+		case p.eventCh <- evt:
+		case <-time.After(2 * time.Second):
+			p.StateMachine.TripBreaker("AUDIT_BACKPRESSURE", "Audit log channel backpressure: cannot queue event without dropping")
+		}
 	}
 }
 
@@ -200,7 +208,36 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 		}, 0
 	}
 
-	// 5. STALE check
+	// 5. Rule-of-Two Runtime Blast Radius Enforcement
+	leaseID := token.Payload.LeaseID
+	p.leaseMu.Lock()
+	sessionCaps := p.sessionCaps[leaseID]
+	p.leaseMu.Unlock()
+
+	actionStr, _ := toolArgs["action"].(string)
+	isMutation := tool.Capability.MutatesState && actionStr != "read" && actionStr != "list" && actionStr != "get" && actionStr != "get_balance"
+	invocationCap := tool.Capability
+	invocationCap.MutatesState = isMutation
+
+	projectedCaps := append(append([]types.ToolCapability{}, sessionCaps...), invocationCap)
+	ruleCheck := lease.AnalyzeCapabilityGraph(projectedCaps)
+
+	if ruleCheck.ViolatesRuleOfTwo {
+		p.StateMachine.TripBreaker("RULE_OF_TWO_VIOLATION", ruleCheck.Reason)
+		p.emit(map[string]interface{}{
+			"tool_name": toolName,
+			"decision":  "BLOCKED",
+			"error":     fmt.Sprintf("Execution denied: %s", ruleCheck.Reason),
+			"timestamp": time.Now().UnixMilli(),
+		})
+		return &types.JSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      id,
+			Error:   &types.JSONRPCError{Code: -32007, Message: ruleCheck.Reason},
+		}, 0
+	}
+
+	// 6. STALE check
 	if currentState == types.StateStale && tool.Capability.MutatesState {
 		p.StateMachine.TripBreaker("HEARTBEAT_TIMEOUT", "Mutation attempted during STALE state")
 		p.emit(map[string]interface{}{
@@ -216,7 +253,22 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 		}, 0
 	}
 
-	// 6. Schema drift check
+	// Read-only caveat check
+	if effective.IsReadOnly && tool.Capability.MutatesState {
+		p.emit(map[string]interface{}{
+			"tool_name": toolName,
+			"decision":  "BLOCKED",
+			"error":     "Execution denied: lease is constrained to read-only",
+			"timestamp": time.Now().UnixMilli(),
+		})
+		return &types.JSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      id,
+			Error:   &types.JSONRPCError{Code: -32001, Message: "Execution denied: lease is constrained to read-only"},
+		}, 0
+	}
+
+	// 7. Schema drift check
 	if pinnedHash, hasHash := token.Payload.ToolSchemaHashes[toolName]; hasHash {
 		currHash := lease.HashToolDefinition(tool.Capability)
 		if currHash != pinnedHash {
@@ -235,7 +287,7 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 		}
 	}
 
-	// 7. Repetition loop breaker
+	// 8. Repetition loop breaker
 	isLoop, count := p.Repetition.RecordCall(toolName, toolArgs)
 	if isLoop {
 		p.StateMachine.TripBreaker("LOOP", fmt.Sprintf("Recursive identical call threshold exceeded (%d)", count))
@@ -263,7 +315,7 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 	}
 	p.leaseMu.Unlock()
 
-	// 8. Spend breaker (Atomic Pre-Commit Reservation on both lease & global)
+	// 9. Spend breaker (Atomic Pre-Commit Reservation on both lease & global)
 	cost := tool.CostCents
 	if tool.EstimateCost != nil {
 		cost = tool.EstimateCost(toolArgs)
@@ -303,7 +355,7 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 	// Refresh heartbeat upon authorized activity
 	p.StateMachine.RecordHeartbeat()
 
-	// 9. Execute tool
+	// 10. Execute tool
 	result, err := tool.Handler(toolArgs)
 	if err != nil {
 		lb.Release(cost)      // Release reservation on failure
@@ -324,14 +376,60 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 		}, 0
 	}
 
+	// Record capability in session history upon successful execution
+	p.leaseMu.Lock()
+	existingCaps := p.sessionCaps[leaseID]
+	alreadyRecorded := false
+	for _, c := range existingCaps {
+		if c.Name == toolName && c.MutatesState == isMutation {
+			alreadyRecorded = true
+			break
+		}
+	}
+	if !alreadyRecorded {
+		p.sessionCaps[leaseID] = append(existingCaps, invocationCap)
+	}
+	p.leaseMu.Unlock()
+
+	// Dynamic actual cost reconciliation
+	actualCost := cost
+	if resultMap, ok := result.(map[string]interface{}); ok {
+		if rawCost, exists := resultMap["_actual_cost_cents"]; exists {
+			switch v := rawCost.(type) {
+			case int64:
+				actualCost = v
+			case float64:
+				actualCost = int64(v)
+			case int:
+				actualCost = int64(v)
+			}
+		} else if rawCost, exists := resultMap["actual_cost_cents"]; exists {
+			switch v := rawCost.(type) {
+			case int64:
+				actualCost = v
+			case float64:
+				actualCost = int64(v)
+			case int:
+				actualCost = int64(v)
+			}
+		}
+	}
+
+	if actualCost != cost {
+		lb.Release(cost)
+		p.Spend.Release(cost)
+		lb.Reserve(actualCost)
+		p.Spend.Reserve(actualCost)
+	}
+
 	// Commit spend upon success on both lease & global breakers
-	lb.Commit(cost)
-	p.Spend.Commit(cost)
+	lb.Commit(actualCost)
+	p.Spend.Commit(actualCost)
 
 	p.emit(map[string]interface{}{
 		"tool_name":  toolName,
 		"arguments":  toolArgs,
-		"cost_cents": cost,
+		"cost_cents": actualCost,
 		"decision":   "ALLOWED",
 		"timestamp":  time.Now().UnixMilli(),
 	})
@@ -340,5 +438,5 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 		JSONRPC: "2.0",
 		ID:      id,
 		Result:  result,
-	}, cost
+	}, actualCost
 }

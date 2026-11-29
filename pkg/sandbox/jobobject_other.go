@@ -34,3 +34,7 @@ func (j *JobObject) Terminate() (time.Duration, error) {
 	latency := time.Since(t0)
 	return latency, err
 }
+
+func PrepareProcess(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+}

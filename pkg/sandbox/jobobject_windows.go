@@ -70,3 +70,7 @@ func (j *JobObject) Terminate() (time.Duration, error) {
 	_ = windows.CloseHandle(j.handle)
 	return latency, err
 }
+
+func PrepareProcess(cmd *exec.Cmd) {
+	// On Windows, Job Object containment is bound via AssignProcess post-start
+}

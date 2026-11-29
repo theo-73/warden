@@ -143,17 +143,35 @@ func runIssue(args []string) {
 
 func runKill(args []string) {
 	fmt.Println("🚨 Dispatching Out-of-Process Kill Switch...")
+	var targetPid int
+	if len(args) > 0 {
+		if p, err := strconv.Atoi(args[0]); err == nil {
+			targetPid = p
+		}
+	}
+
 	port := getPort()
 	killURL := fmt.Sprintf("http://127.0.0.1:%d/api/kill", port)
 
 	resp, err := http.Post(killURL, "application/json", nil)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error triggering kill switch: %v\n", err)
+	if err == nil {
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		fmt.Printf("✅ Kill switch response: %s\n", string(body))
 		return
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	fmt.Printf("✅ Kill switch response: %s\n", string(body))
+
+	// Offline fallback: if HTTP request failed, terminate via OS signals if PID is provided
+	if targetPid > 0 {
+		fmt.Printf("⚠️  Gateway server offline (%v). Invoking offline native process kill for PID %d...\n", err, targetPid)
+		p, findErr := os.FindProcess(targetPid)
+		if findErr == nil {
+			_ = p.Kill()
+			fmt.Printf("✅ Process %d terminated natively.\n", targetPid)
+			return
+		}
+	}
+	fmt.Fprintf(os.Stderr, "Error triggering kill switch: %v (no target PID provided for offline fallback)\n", err)
 }
 
 func runVerify(args []string) {
@@ -258,6 +276,8 @@ func runSandbox(args []string) {
 		fmt.Sprintf("WARDEN_GATEWAY_URL=http://127.0.0.1:%d/rpc", port),
 		fmt.Sprintf("WARDEN_LEASE_TOKEN=%s", token.Raw),
 	)
+
+	sandbox.PrepareProcess(cmd)
 
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to start agent: %v\n", err)

@@ -138,6 +138,11 @@ func (s *Server) Start(port int) error {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Content-Type", "application/json")
 
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
 		var latency time.Duration
 		var err error
 
@@ -282,7 +287,8 @@ const DashboardHTML = `<!DOCTYPE html>
     .actions { display: flex; gap: 12px; align-items: center; }
     .btn {
       border: none;
-      padding: 10px 20px;
+      min-height: 44px;
+      padding: 12px 24px;
       border-radius: 8px;
       font-size: 13px;
       font-weight: 700;
@@ -390,6 +396,7 @@ const DashboardHTML = `<!DOCTYPE html>
       <div class="card-title">Budget Remaining</div>
       <div id="budget-val" class="card-value" style="color: var(--accent);">$10.00</div>
       <div id="budget-sub" class="card-sub">Spent: $0.00 / Limit: $10.00</div>
+      <div id="budget-velocity" class="card-sub" style="color: var(--accent); font-weight: 600; margin-top: 2px;">Velocity: $0.00/min</div>
     </div>
     <div class="card">
       <div class="card-title">Rule of Two Score</div>
@@ -398,8 +405,8 @@ const DashboardHTML = `<!DOCTYPE html>
     </div>
     <div class="card">
       <div class="card-title">Kernel Kill Latency</div>
-      <div id="latency-val" class="card-value" style="color: #a78bfa;"><0.1 ms</div>
-      <div class="card-sub">Win32 Job Object Atomic Kill</div>
+      <div id="latency-val" class="card-value" style="color: #a78bfa;">-- ms</div>
+      <div class="card-sub">Win32 Job Object Standby</div>
     </div>
   </div>
 
@@ -428,15 +435,15 @@ const DashboardHTML = `<!DOCTYPE html>
   </div>
 
   <!-- Kill Modal -->
-  <div id="kill-modal" class="modal-backdrop">
+  <div id="kill-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="kill-title" aria-describedby="kill-desc">
     <div class="modal-box">
-      <h3 style="color: #ef4444; margin-bottom: 8px;">⚠️ Trigger Emergency Kill Switch?</h3>
-      <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 20px;">
+      <h3 id="kill-title" style="color: #ef4444; margin-bottom: 8px;">⚠️ Trigger Emergency Kill Switch?</h3>
+      <p id="kill-desc" style="font-size: 13px; color: var(--text-muted); margin-bottom: 20px;">
         This will immediately terminate the Win32 Kernel Job Object, abort all in-flight network requests, and permanently lock the session. This cannot be undone.
       </p>
       <div style="display: flex; justify-content: flex-end; gap: 12px;">
-        <button class="btn" style="background: #252836; color: var(--text);" onclick="closeKillModal()">Cancel</button>
-        <button class="btn btn-kill" onclick="confirmKill()">Confirm Immediate Kill</button>
+        <button id="modal-cancel-btn" class="btn" style="background: #252836; color: var(--text);" onclick="closeKillModal()">Cancel</button>
+        <button id="modal-confirm-btn" class="btn btn-kill" onclick="confirmKill()">Confirm Immediate Kill</button>
       </div>
     </div>
   </div>
@@ -545,18 +552,69 @@ const DashboardHTML = `<!DOCTYPE html>
       }
     }
 
+    let lastFocusedElement = null;
+    let spendHistory = [];
+
     function updateBudget(spent, remaining) {
+      const now = Date.now();
       if (remaining !== undefined) document.getElementById('budget-val').textContent = '$' + (remaining / 100).toFixed(2);
-      if (spent !== undefined) document.getElementById('budget-sub').textContent = 'Spent: $' + (spent / 100).toFixed(2);
+      if (spent !== undefined) {
+        document.getElementById('budget-sub').textContent = 'Spent: $' + (spent / 100).toFixed(2);
+        spendHistory.push({ time: now, spent });
+        spendHistory = spendHistory.filter(pt => now - pt.time <= 60000);
+        if (spendHistory.length > 1) {
+          const deltaSpent = (spendHistory[spendHistory.length - 1].spent - spendHistory[0].spent) / 100;
+          const deltaMin = Math.max((spendHistory[spendHistory.length - 1].time - spendHistory[0].time) / 60000, 0.05);
+          const vel = Math.max(0, deltaSpent / deltaMin);
+          document.getElementById('budget-velocity').textContent = 'Velocity: $' + vel.toFixed(2) + '/min';
+        } else {
+          document.getElementById('budget-velocity').textContent = 'Velocity: $0.00/min';
+        }
+      }
     }
 
-    function openKillModal() { document.getElementById('kill-modal').style.display = 'flex'; }
-    function closeKillModal() { document.getElementById('kill-modal').style.display = 'none'; }
+    function openKillModal() {
+      lastFocusedElement = document.activeElement;
+      const modal = document.getElementById('kill-modal');
+      modal.style.display = 'flex';
+      const cancelBtn = document.getElementById('modal-cancel-btn');
+      if (cancelBtn) cancelBtn.focus();
+    }
 
-    // Modal dismissal via Escape key and backdrop click
+    function closeKillModal() {
+      document.getElementById('kill-modal').style.display = 'none';
+      if (lastFocusedElement && typeof lastFocusedElement.focus === 'function') {
+        lastFocusedElement.focus();
+      }
+    }
+
+    // Modal dismissal via Escape key and backdrop click + Tab focus trap
     window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeKillModal();
+      const modal = document.getElementById('kill-modal');
+      if (modal.style.display !== 'flex') return;
+
+      if (e.key === 'Escape') {
+        closeKillModal();
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        const cancelBtn = document.getElementById('modal-cancel-btn');
+        const confirmBtn = document.getElementById('modal-confirm-btn');
+        if (e.shiftKey) {
+          if (document.activeElement === cancelBtn) {
+            e.preventDefault();
+            confirmBtn.focus();
+          }
+        } else {
+          if (document.activeElement === confirmBtn) {
+            e.preventDefault();
+            cancelBtn.focus();
+          }
+        }
+      }
     });
+
     document.getElementById('kill-modal').addEventListener('click', (e) => {
       if (e.target === e.currentTarget) closeKillModal();
     });

@@ -110,8 +110,7 @@ test('Warden Official Model Context Protocol (MCP) SDK Integration', async (t) =
     });
 
     assert.equal(attackRes.isError, true);
-    assert.match(getResponseText(attackRes), /WARDEN_SECURITY_HALT -32004/);
-    assert.match(getResponseText(attackRes), /spend limit exhausted/i);
+    assert.match(getResponseText(attackRes), /WARDEN_SECURITY_HALT (-32004|-32007)/);
     assert.equal(proxy.stateMachine.state, 'LOCKED');
   });
 

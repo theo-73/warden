@@ -7,6 +7,7 @@ export * from './state/machine.js';
 export * from './lease/token.js';
 export * from './lease/crypto.js';
 export * from './lease/capability_graph.js';
+export * from './lease/supervisor.js';
 export * from './breakers/spend.js';
 export * from './breakers/repetition.js';
 export * from './breakers/error_burst.js';

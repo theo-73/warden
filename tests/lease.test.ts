@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { issueLease, appendCaveat, verifyLease, getEffectivePermissions, deserializeToken } from '../src/lease/token.js';
 import { analyzeCapabilityGraph } from '../src/lease/capability_graph.js';
-import type { ToolCapability } from '../src/types.js';
+import { applySupervisorDecision } from '../src/lease/supervisor.js';
+import { StateMachine } from '../src/state/machine.js';
+import type { ToolCapability, SupervisorDecision } from '../src/types.js';
 
 const MASTER_SECRET = 'test_master_secret_key_12345';
 
@@ -125,5 +127,69 @@ test('Rule-of-Two Capability Graph Analysis', async (t) => {
     const result = analyzeCapabilityGraph(tools);
     assert.equal(result.violates_rule_of_two, false);
     assert.equal(result.blast_radius_score, 30);
+  });
+});
+
+test('Supervisor Decision Execution & Lease Attenuation', async (t) => {
+  await t.test('HALT decision trips breaker and locks state machine', () => {
+    const sm = new StateMachine();
+    const token = issueLease(MASTER_SECRET, {
+      allowed_tools: ['tool_a', 'tool_b'],
+      budget_cents: 500,
+      ttl_seconds: 300
+    });
+
+    const res = applySupervisorDecision(sm, token, {
+      action: 'HALT',
+      rationale: 'Anomalous exfiltration detected',
+      confidence: 0.95
+    });
+
+    assert.equal(res.success, true);
+    assert.equal(sm.state, 'LOCKED');
+  });
+
+  await t.test('FREEZE_TOOL removes targeted tool from active permissions', () => {
+    const sm = new StateMachine();
+    const token = issueLease(MASTER_SECRET, {
+      allowed_tools: ['tool_a', 'tool_b', 'tool_c'],
+      budget_cents: 500,
+      ttl_seconds: 300
+    });
+
+    const res = applySupervisorDecision(sm, token, {
+      action: 'FREEZE_TOOL',
+      target_tool: 'tool_b',
+      rationale: 'Suspicious payload patterns on tool_b',
+      confidence: 0.88
+    });
+
+    assert.equal(res.success, true);
+    assert.ok(res.updatedToken);
+    const eff = getEffectivePermissions(res.updatedToken);
+    assert.equal(eff.allowed_tools.has('tool_a'), true);
+    assert.equal(eff.allowed_tools.has('tool_b'), false);
+    assert.equal(eff.allowed_tools.has('tool_c'), true);
+  });
+
+  await t.test('REDUCE_BUDGET lowers lease budget limit', () => {
+    const sm = new StateMachine();
+    const token = issueLease(MASTER_SECRET, {
+      allowed_tools: ['tool_a'],
+      budget_cents: 500,
+      ttl_seconds: 300
+    });
+
+    const res = applySupervisorDecision(sm, token, {
+      action: 'REDUCE_BUDGET',
+      reduced_budget_cents: 150,
+      rationale: 'Throttling runaway spend',
+      confidence: 0.92
+    });
+
+    assert.equal(res.success, true);
+    assert.ok(res.updatedToken);
+    const eff = getEffectivePermissions(res.updatedToken);
+    assert.equal(eff.spend_limit_cents, 150);
   });
 });

@@ -1,0 +1,13 @@
+{
+  "source_type": "static_fixture",
+  "environment": "demo",
+  "captured_at": "2026-11-30T00:00:00Z",
+  "services": {
+    "frontend": { "downstream": ["checkout", "cart", "product-catalog", "currency", "recommendation"] },
+    "checkout": { "downstream": ["cart", "shipping", "quote", "payment", "currency", "email", "product-catalog"] },
+    "shipping": { "downstream": ["quote"] },
+    "quote": { "downstream": [] },
+    "cart": { "downstream": [] },
+    "payment": { "downstream": [] }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://warden.local/schemas/find-traces-v1.schema.json",
+  "title": "observability.find_traces.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["service", "start_time", "end_time", "limit"],
+  "properties": {
+    "service": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "operation": { "type": "string", "maxLength": 120 },
+    "start_time": { "type": "string", "format": "date-time" },
+    "end_time": { "type": "string", "format": "date-time" },
+    "min_duration_ms": { "type": "integer", "minimum": 0, "maximum": 120000 },
+    "status": { "type": "string", "enum": ["any", "error", "ok"] },
+    "limit": { "type": "integer", "minimum": 1, "maximum": 20 }
+  }
+}

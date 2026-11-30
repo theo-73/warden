@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://warden.local/schemas/get-signal-coverage-v1.schema.json",
+  "title": "observability.get_signal_coverage.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["service", "start_time", "end_time"],
+  "properties": {
+    "service": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "start_time": { "type": "string", "format": "date-time" },
+    "end_time": { "type": "string", "format": "date-time" }
+  }
+}

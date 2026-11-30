@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://warden.local/schemas/get-service-metrics-v1.schema.json",
+  "title": "observability.get_service_metrics.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["service", "metric", "start_time", "end_time", "step"],
+  "properties": {
+    "service": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "metric": {
+      "type": "string",
+      "enum": ["request_duration_p95", "request_rate", "error_ratio", "active_requests", "cpu_utilization"]
+    },
+    "start_time": { "type": "string", "format": "date-time" },
+    "end_time": { "type": "string", "format": "date-time" },
+    "step": { "type": "string", "enum": ["15s", "30s", "1m"] },
+    "region_group": { "type": "string", "enum": ["all", "us", "non_us"] }
+  }
+}

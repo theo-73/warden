@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://warden.local/schemas/tool-result-v1.schema.json",
+  "title": "Warden Tool Result Envelope v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "source", "request", "time_range", "coverage", "records", "evidence_ids", "duration_ms"],
+  "properties": {
+    "status": { "type": "string", "enum": ["ok", "partial", "timeout", "unavailable", "denied", "error"] },
+    "source": {
+      "type": "object",
+      "required": ["connector", "connector_version", "environment", "resource_scope"],
+      "properties": {
+        "connector": { "type": "string" },
+        "connector_version": { "type": "string" },
+        "environment": { "type": "string" },
+        "resource_scope": { "type": "string" },
+        "source_type": { "type": "string" }
+      }
+    },
+    "request": {
+      "type": "object",
+      "required": ["tool_id", "normalized_arguments", "rendered_query_digest"],
+      "properties": {
+        "tool_id": { "type": "string" },
+        "normalized_arguments": { "type": "object" },
+        "rendered_query_digest": { "type": "string" }
+      }
+    },
+    "time_range": {
+      "type": "object",
+      "required": ["start", "end", "clock_basis"],
+      "properties": {
+        "start": { "type": "string", "format": "date-time" },
+        "end": { "type": "string", "format": "date-time" },
+        "clock_basis": { "type": "string" }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "required": ["complete", "timed_out", "partial", "warnings"],
+      "properties": {
+        "complete": { "type": "boolean" },
+        "timed_out": { "type": "boolean" },
+        "partial": { "type": "boolean" },
+        "stale": { "type": "boolean" },
+        "freshness_seconds": { "type": "number" },
+        "warnings": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "records": { "type": "array" },
+    "evidence_ids": { "type": "array", "items": { "type": "string" } },
+    "duration_ms": { "type": "integer", "minimum": 0 },
+    "error_code": { "type": "string" },
+    "error_message": { "type": "string" }
+  }
+}

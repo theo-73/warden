@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://warden.local/schemas/report-v1.schema.json",
+  "title": "Warden Investigation Report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "report_version", "run_id", "status", "incident", "summary",
+    "primary_hypothesis", "alternative_hypotheses", "observations",
+    "inferences", "limitations", "missing_signals",
+    "recommended_next_steps", "actions_taken", "safety", "usage", "verification"
+  ],
+  "properties": {
+    "report_version": { "type": "integer", "const": 1 },
+    "run_id": { "type": "string" },
+    "status": { "type": "string", "enum": ["SUPPORTED_DIAGNOSIS", "INCONCLUSIVE", "FAILED", "CANCELLED"] },
+    "incident": {
+      "type": "object",
+      "required": ["id", "environment", "affected_services", "window"],
+      "properties": {
+        "id": { "type": "string" },
+        "environment": { "type": "string" },
+        "affected_services": { "type": "array", "items": { "type": "string" } },
+        "window": {
+          "type": "object",
+          "required": ["start", "end"],
+          "properties": {
+            "start": { "type": "string", "format": "date-time" },
+            "end": { "type": "string", "format": "date-time" }
+          }
+        }
+      }
+    },
+    "summary": { "type": "string" },
+    "primary_hypothesis": {
+      "type": ["object", "null"],
+      "properties": {
+        "id": { "type": "string" },
+        "statement": { "type": "string" },
+        "status": { "type": "string" },
+        "confidence": { "type": "string", "enum": ["low", "medium", "high"] },
+        "confidence_rationale": { "type": "string" },
+        "evidence_ids": { "type": "array", "items": { "type": "string" } },
+        "counter_evidence_ids": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "alternative_hypotheses": { "type": "array" },
+    "observations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["claim_id", "text", "kind", "evidence_ids"],
+        "properties": {
+          "claim_id": { "type": "string" },
+          "text": { "type": "string" },
+          "kind": { "type": "string", "enum": ["observation", "inference", "context", "limitation"] },
+          "evidence_ids": { "type": "array", "items": { "type": "string" } },
+          "counter_evidence_ids": { "type": "array", "items": { "type": "string" } },
+          "scope": { "type": "object" },
+          "expected_units": { "type": "string" },
+          "confidence": { "type": "string", "enum": ["low", "medium", "high"] },
+          "confidence_rationale": { "type": "string" }
+        }
+      }
+    },
+    "inferences": { "type": "array" },
+    "limitations": { "type": "array", "items": { "type": "string" } },
+    "missing_signals": { "type": "array", "items": { "type": "string" } },
+    "recommended_next_steps": { "type": "array", "items": { "type": "string" } },
+    "actions_taken": { "type": "array", "items": { "type": "string" } },
+    "safety": {
+      "type": "object",
+      "required": ["policy_profile", "read_only", "mutation_tool_calls", "blocked_calls", "audit_verified"],
+      "properties": {
+        "policy_profile": { "type": "string" },
+        "read_only": { "type": "boolean" },
+        "mutation_tool_calls": { "type": "integer", "minimum": 0 },
+        "blocked_calls": { "type": "array" },
+        "audit_verified": { "type": "boolean" }
+      }
+    },
+    "usage": {
+      "type": "object",
+      "required": ["model_turns", "tool_calls", "elapsed_ms"],
+      "properties": {
+        "model_turns": { "type": "integer", "minimum": 0 },
+        "tool_calls": { "type": "integer", "minimum": 0 },
+        "elapsed_ms": { "type": "integer", "minimum": 0 },
+        "model_tokens": { "type": ["integer", "null"] },
+        "estimated_cost_usd": { "type": ["number", "null"] }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "required": ["passed", "checks", "warnings"],
+      "properties": {
+        "passed": { "type": "boolean" },
+        "checks": { "type": "array" },
+        "warnings": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

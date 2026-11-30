@@ -1,0 +1,10 @@
+{
+  "incident_id": "inc_checkout_latency_001",
+  "environment": "demo",
+  "service": "checkout",
+  "severity": "high",
+  "symptom": "Elevated checkout request p95 latency observed relative to baseline.",
+  "started_at": "2026-11-30T12:00:00Z",
+  "detected_at": "2026-11-30T12:05:00Z",
+  "summary": "Checkout service latency exceeded SLO threshold over the past 15 minutes."
+}

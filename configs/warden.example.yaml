@@ -1,0 +1,100 @@
+config_version: 1
+
+server:
+  transport: http_loopback
+  bind: 127.0.0.1
+  port: 4100
+  require_auth: true
+  max_request_bytes: 1048576
+  read_header_timeout_seconds: 3
+  idle_timeout_seconds: 30
+
+runtime:
+  policy_profile: readonly-incident
+  fail_closed: true
+  max_wall_time_seconds: 180
+  max_model_turns: 12
+  max_tool_calls: 16
+  max_concurrent_calls: 2
+  max_total_output_bytes: 1048576
+  max_tool_output_bytes: 262144
+  max_model_output_tokens: 2048
+  max_call_retries: 2
+  allow_degraded_process_containment: false
+  strict_audit: true
+
+model:
+  provider: google
+  sdk: "@google/genai"
+  model: "gemini-2.5-flash"
+  api_key_env: GEMINI_API_KEY
+  request_timeout_seconds: 30
+  max_output_tokens: 2048
+  temperature: 0.1
+  manual_function_execution: true
+  max_estimated_cost_microusd: 500000
+
+incident:
+  max_window_seconds: 3600
+  default_window_seconds: 1800
+  baseline_window_seconds: 1800
+  allowed_clock_skew_seconds: 60
+  stale_threshold_seconds: 120
+  allowed_environments: [demo]
+  allowed_services: [checkout, shipping, quote, frontend, cart, payment]
+
+registry:
+  file: ./configs/tools.yaml
+  policy_file: ./configs/policies/readonly-incident.yaml
+  require_schema_digest_match: true
+  unknown_tool_policy: deny
+  unknown_metadata_policy: deny
+  dynamic_schema_discovery: false
+
+connectors:
+  prometheus:
+    enabled: true
+    base_url_env: PROMETHEUS_URL
+    timeout_seconds: 5
+    max_series: 20
+    max_points_per_series: 240
+  jaeger:
+    enabled: true
+    base_url_env: JAEGER_QUERY_URL
+    timeout_seconds: 8
+    max_traces: 20
+    max_spans_per_trace: 200
+  opensearch:
+    enabled: true
+    base_url_env: OPENSEARCH_URL
+    index_alias: otel-logs*
+    timeout_seconds: 5
+    max_results: 100
+  featureflags:
+    enabled: true
+    base_url_env: FLAGD_URL
+    provider: opentelemetry-demo-flagd
+    timeout_seconds: 3
+    allowed_flags: [intlShippingSlowdown, checkoutServiceFailure, paymentServiceFailure]
+  topology:
+    enabled: true
+    source_type: static_fixture
+    fixture_file: ./examples/incidents/otel-demo-topology.json
+  changes:
+    enabled: false
+    reason_disabled: "No reviewed change-history adapter configured"
+
+storage:
+  runs_directory: ./runs
+  restrictive_file_permissions: true
+  audit_sync_critical_events: true
+  store_raw_connector_responses: false
+  evidence_retention_days: 7
+  redact_before_persist: true
+
+monitor:
+  enabled: true
+  bind: 127.0.0.1
+  require_operator_auth: true
+  expose_raw_evidence_by_default: false
+  allow_remote_bind: false

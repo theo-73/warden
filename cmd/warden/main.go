@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hackathon-raptors/warden/internal/cli"
 	"github.com/hackathon-raptors/warden/pkg/audit"
 	"github.com/hackathon-raptors/warden/pkg/gateway"
 	"github.com/hackathon-raptors/warden/pkg/lease"
@@ -52,6 +53,20 @@ func main() {
 	command := os.Args[1]
 
 	switch command {
+	case "version":
+		fmt.Println("warden v2.0.0 (go control plane + evidence verifier)")
+	case "doctor":
+		os.Exit(cli.RunDoctor(os.Args[2:]))
+	case "config":
+		os.Exit(cli.RunConfig(os.Args[2:]))
+	case "connectors":
+		os.Exit(cli.RunConnectors(os.Args[2:]))
+	case "audit":
+		os.Exit(cli.RunAuditSubcommand(os.Args[2:]))
+	case "eval":
+		os.Exit(cli.RunEval(os.Args[2:]))
+	case "demo":
+		os.Exit(cli.RunDemo(os.Args[2:]))
 	case "start":
 		runStart()
 	case "issue":
@@ -63,6 +78,9 @@ func main() {
 	case "kill":
 		runKill(os.Args[2:])
 	case "run":
+		if len(os.Args) > 2 && (os.Args[2] == "investigate" || os.Args[2] == "status" || os.Args[2] == "inspect" || os.Args[2] == "export") {
+			os.Exit(cli.RunSubcommand(os.Args[2:]))
+		}
 		runSandbox(os.Args[2:])
 	case "serve", "mcp":
 		runServe()
@@ -73,16 +91,24 @@ func main() {
 
 func printUsage() {
 	fmt.Print(`
-🛡️  Warden - Fail-Closed Native Go Security Harness for AI Agents
+Warden - Evidence-First Agent Security Control Plane & Incident First Responder
 
 Usage:
-  warden start                   Start Gatekeeper proxy & live monitor dashboard
-  warden serve                   Run as standard MCP stdio server (Claude / Cursor)
-  warden issue [cents] [ttl]     Issue a cryptographically signed capability lease
-  warden run -- <cmd> [args...]  Universal sandbox runner (e.g. warden run -- python agent.py)
-  warden kill [pid]              Trigger emergency out-of-process kill switch
-  warden verify [log_file]       Verify tamper-evident hash-chained audit log
-  warden replay [log_file]       Replay execution log step-by-step
+  warden doctor                                  Inspect runtimes, config, containment & connectors
+  warden config validate [--config PATH]         Validate config, policy profile, and schema digests
+  warden connectors <list|validate>              Check configured telemetry connectors
+  warden run investigate --alert PATH            Run bounded read-only incident investigation
+  warden run <status|inspect|export> <RUN_ID>    Inspect or export a run bundle
+  warden audit verify <RUN_ID|LOG_FILE>          Verify hash-chained audit trail
+  warden eval [--out reports]                    Run 25-scenario evaluation suite
+  warden demo checkout-shipping-slowdown         Run end-to-end Shipping slowdown demo
+  warden start                                   Start Gatekeeper proxy & live monitor dashboard
+  warden serve                                   Run as standard MCP stdio server (Claude / Cursor)
+  warden issue [cents] [ttl]                     Issue a cryptographically signed capability lease
+  warden run [--allow-degraded-containment] -- <cmd> [args...]  Universal sandbox runner
+  warden kill [pid]                              Trigger emergency out-of-process kill switch
+  warden verify [log_file]                       Verify tamper-evident hash-chained audit log
+  warden replay [log_file]                       Replay execution log step-by-step
 `)
 }
 
@@ -141,16 +167,8 @@ func runServe() {
 			continue
 		}
 
-		// Extract lease token from params if passed
-		token := leaseToken
-		if args, ok := rpcReq.Params["arguments"].(map[string]interface{}); ok {
-			if t, ok := args["_lease_token"].(string); ok {
-				token = t
-				delete(args, "_lease_token")
-			}
-		}
-
-		resp, _ := proxy.HandleJSONRPC(rpcReq, token)
+		// Use out-of-band env lease token strictly; never source leases from model-visible arguments
+		resp, _ := proxy.HandleJSONRPC(rpcReq, leaseToken)
 		if resp != nil {
 			respBytes, _ := json.Marshal(resp)
 			fmt.Println(string(respBytes))
@@ -327,10 +345,14 @@ func runReplay(args []string) {
 }
 
 func runSandbox(args []string) {
-	// Look for '--' delimiter
+	allowDegraded := false
 	var cmdArgs []string
 	foundSep := false
 	for _, a := range args {
+		if a == "--allow-degraded-containment" && !foundSep {
+			allowDegraded = true
+			continue
+		}
 		if a == "--" {
 			foundSep = true
 			continue
@@ -340,12 +362,15 @@ func runSandbox(args []string) {
 		}
 	}
 	if len(cmdArgs) == 0 {
-		if len(args) > 0 && args[0] != "--" {
-			cmdArgs = args
-		} else {
-			fmt.Println("Usage: warden run -- <command> [args...]")
-			return
+		for _, a := range args {
+			if a != "--allow-degraded-containment" {
+				cmdArgs = append(cmdArgs, a)
+			}
 		}
+	}
+	if len(cmdArgs) == 0 {
+		fmt.Println("Usage: warden run [--allow-degraded-containment] -- <command> [args...]")
+		return
 	}
 
 	secret := getMasterSecret()
@@ -354,38 +379,47 @@ func runSandbox(args []string) {
 	fmt.Println("🛡️  Initializing Warden Sandbox & Kernel Job Object...")
 	job, err := sandbox.CreateJobSandbox()
 	if err != nil {
-		fmt.Printf("⚠️  Warning: could not create kernel Job Object (%v). Falling back to OS signals.\n", err)
+		if !allowDegraded {
+			fmt.Fprintf(os.Stderr, "FATAL: Process containment unavailable (%v). Refusing strict run (pass --allow-degraded-containment for degraded fallback).\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("⚠️  Warning: could not create kernel Job Object (%v). Running in explicit DEGRADED mode.\n", err)
 	}
 
-	logger, _ := audit.NewAuditLogger("warden_audit.jsonl")
+	logger, err := audit.NewAuditLogger("warden_audit.jsonl")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FATAL: Audit logger initialization failed: %v\n", err)
+		os.Exit(1)
+	}
 	proxy := gateway.NewGatekeeperProxy(secret, 1000, 300)
 
-	// Mint sandbox lease with pinned tool hashes
+	if _, cfgErr := os.Stat("warden.config.json"); cfgErr == nil {
+		mgr := gateway.NewUpstreamManager(proxy)
+		if count, upErr := mgr.RegisterConfigFile("warden.config.json"); upErr != nil {
+			fmt.Fprintf(os.Stderr, "FATAL: Failed loading warden.config.json: %v\n", upErr)
+			os.Exit(1)
+		} else if count > 0 {
+			defer mgr.Close()
+			fmt.Fprintf(os.Stderr, "🔗 Loaded %d upstream tools from warden.config.json\n", count)
+		}
+	}
+
+	// Mint sandbox lease with pinned tool hashes for all registered tools
 	toolHashes := make(map[string]string)
+	allowedTools := make([]string, 0)
 	for _, t := range proxy.GetRegisteredTools() {
 		toolHashes[t.Name] = lease.HashToolDefinition(t)
+		allowedTools = append(allowedTools, t.Name)
 	}
-	token, _ := lease.IssueLease(secret, []string{"mock_billing", "mock_inbox", "mock_fs"}, 500, 600, toolHashes)
+	token, _ := lease.IssueLease(secret, allowedTools, 500, 600, toolHashes)
 
-	// Check if gateway is already alive on port to prevent collision
-	gatewayAlive := false
-	client := http.Client{Timeout: 500 * time.Millisecond}
-	healthResp, healthErr := client.Get(fmt.Sprintf("http://127.0.0.1:%d/monitor", port))
-	if healthErr == nil && healthResp.StatusCode == http.StatusOK {
-		gatewayAlive = true
-		_ = healthResp.Body.Close()
-		fmt.Printf("🔗 Attaching to active Warden Gateway on port %d...\n", port)
-	}
+	// Start dedicated run-scoped monitor server (never blindly attach to an unrelated port)
+	server := monitor.NewServer(proxy, logger, job)
+	go func() {
+		_ = server.Start(port)
+	}()
 
-	if !gatewayAlive {
-		// Start monitor server in background
-		server := monitor.NewServer(proxy, logger, job)
-		go func() {
-			_ = server.Start(port)
-		}()
-	}
-
-	fmt.Printf("📊 Live Monitor Dashboard: http://127.0.0.1:%d/monitor\n", port)
+	fmt.Printf("📊 Live Monitor Dashboard (Run %s): http://127.0.0.1:%d/monitor\n", server.RunID, port)
 	fmt.Printf("🛑 Emergency Kill: http://127.0.0.1:%d/api/kill (or press Ctrl+C)\n\n", port)
 
 	fmt.Printf("🚀 Starting agent process: %v\n", cmdArgs)
@@ -394,31 +428,20 @@ func runSandbox(args []string) {
 	cmd.Stderr = os.Stderr
 	cmd.Stdin = os.Stdin
 
-	// Filter out sensitive credentials from child process environment
-	var scrubbedEnv []string
-	sensitivePrefixes := []string{
-		"WARDEN_MASTER_SECRET=",
-		"ANTHROPIC_API_KEY=",
-		"OPENAI_API_KEY=",
-		"AWS_SECRET_ACCESS_KEY=",
-		"AWS_ACCESS_KEY_ID=",
-		"GITHUB_TOKEN=",
-		"DATABASE_URL=",
+	// Strict minimal environment allowlist for child process (NEVER pass host secrets or master key)
+	allowEnvKeys := []string{
+		"PATH", "SYSTEMROOT", "COMSPEC", "WINDIR",
+		"TEMP", "TMP", "HOME", "USERPROFILE", "LANG", "LC_ALL", "NODE_ENV",
 	}
-	for _, envVar := range os.Environ() {
-		isSensitive := false
-		for _, prefix := range sensitivePrefixes {
-			if strings.HasPrefix(strings.ToUpper(envVar), strings.ToUpper(prefix)) {
-				isSensitive = true
-				break
-			}
-		}
-		if !isSensitive {
-			scrubbedEnv = append(scrubbedEnv, envVar)
+	var allowedEnv []string
+	for _, k := range allowEnvKeys {
+		if val, ok := os.LookupEnv(k); ok && val != "" {
+			allowedEnv = append(allowedEnv, fmt.Sprintf("%s=%s", k, val))
 		}
 	}
 
-	cmd.Env = append(scrubbedEnv,
+	cmd.Env = append(allowedEnv,
+		fmt.Sprintf("WARDEN_RUN_ID=%s", server.RunID),
 		fmt.Sprintf("WARDEN_GATEWAY_URL=http://127.0.0.1:%d/rpc", port),
 		fmt.Sprintf("WARDEN_LEASE_TOKEN=%s", token.Raw),
 	)

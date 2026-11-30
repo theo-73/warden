@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://warden.local/schemas/get-flag-state-v1.schema.json",
+  "title": "featureflags.get_flag_state.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["flag_key", "environment"],
+  "properties": {
+    "flag_key": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "environment": { "type": "string", "minLength": 1, "maxLength": 32 },
+    "at_time": { "type": "string", "format": "date-time" }
+  }
+}

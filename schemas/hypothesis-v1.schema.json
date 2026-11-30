@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://warden.local/schemas/hypothesis-v1.schema.json",
+  "title": "Warden Hypothesis Record v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "hypothesis_id", "statement", "category", "services", "status",
+    "supporting_evidence_ids", "counter_evidence_ids", "missing_evidence",
+    "confidence", "confidence_rationale", "created_at", "updated_at"
+  ],
+  "properties": {
+    "hypothesis_id": { "type": "string", "pattern": "^hyp_" },
+    "statement": { "type": "string", "minLength": 1 },
+    "category": {
+      "type": "string",
+      "enum": [
+        "dependency_latency", "resource_saturation", "traffic_change",
+        "application_error", "deployment_regression", "configuration_change",
+        "data_store", "unknown"
+      ]
+    },
+    "services": { "type": "array", "items": { "type": "string" } },
+    "status": { "type": "string", "enum": ["candidate", "supported", "weakened", "rejected", "inconclusive"] },
+    "supporting_evidence_ids": { "type": "array", "items": { "type": "string" } },
+    "counter_evidence_ids": { "type": "array", "items": { "type": "string" } },
+    "missing_evidence": { "type": "array", "items": { "type": "string" } },
+    "confidence": { "type": "string", "enum": ["low", "medium", "high"] },
+    "confidence_rationale": { "type": "string" },
+    "next_discriminating_question": { "type": "string" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" }
+  }
+}

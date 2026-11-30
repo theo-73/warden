@@ -1,0 +1,44 @@
+profile: readonly-incident
+version: 1
+mode: strict
+
+permissions:
+  read_only: true
+  mutations: false
+  shell: false
+  arbitrary_http: false
+  arbitrary_sql: false
+  arbitrary_promql: false
+  arbitrary_lucene: false
+  browser_automation: false
+  filesystem_write: false
+  process_spawn_from_agent: false
+  network_from_agent: false
+
+scope:
+  environments: [demo]
+  services: [checkout, shipping, quote, frontend, cart, payment]
+  max_window_seconds: 3600
+  allow_cross_tenant: false
+
+limits:
+  max_wall_time_seconds: 180
+  max_model_turns: 12
+  max_tool_calls: 16
+  max_concurrent_calls: 2
+  max_total_output_bytes: 1048576
+  max_call_output_bytes: 262144
+  max_log_records: 100
+  max_trace_candidates: 20
+  max_spans_per_trace: 200
+  max_metric_series: 20
+  max_repeated_fingerprint: 2
+  max_connector_retries: 2
+
+failures:
+  unknown_tool: deny
+  unknown_metadata: deny
+  schema_drift: deny_and_lock_session
+  audit_write_failure: lock_session
+  connector_timeout: bounded_retry_then_mark_unavailable
+  missing_signal: continue_if_alternative_then_inconclusive_if_required

@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://warden.local/schemas/evidence-v1.schema.json",
+  "title": "Warden Evidence Record v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "evidence_id", "run_id", "source", "connector_version", "record_type",
+    "environment", "resource", "record_ref", "time", "summary",
+    "query_digest", "content_digest", "redaction_applied", "redaction_policy_version",
+    "coverage", "created_at"
+  ],
+  "properties": {
+    "evidence_id": { "type": "string", "pattern": "^ev_" },
+    "run_id": { "type": "string" },
+    "source": { "type": "string" },
+    "connector_version": { "type": "string" },
+    "record_type": { "type": "string", "enum": ["metric_series", "trace_summary", "span", "log_group", "flag_state", "topology", "coverage"] },
+    "environment": { "type": "string" },
+    "tenant": { "type": "string" },
+    "resource": { "type": "object" },
+    "record_ref": { "type": "object" },
+    "time": {
+      "type": "object",
+      "required": ["observed_at"],
+      "properties": {
+        "start": { "type": "string", "format": "date-time" },
+        "end": { "type": "string", "format": "date-time" },
+        "observed_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "summary": { "type": "string" },
+    "safe_attributes": { "type": "object" },
+    "units": { "type": "string" },
+    "aggregation": { "type": "string" },
+    "untrusted_content": { "type": "boolean" },
+    "query_digest": { "type": "string" },
+    "content_digest": { "type": "string" },
+    "redaction_applied": { "type": "boolean" },
+    "redaction_policy_version": { "type": "string" },
+    "coverage": { "type": "string", "enum": ["complete", "partial", "stale", "timed_out", "unavailable", "static_fixture"] },
+    "created_at": { "type": "string", "format": "date-time" }
+  }
+}

@@ -87,8 +87,35 @@ func (p *GatekeeperProxy) emit(evt map[string]interface{}) {
 func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken string) (*types.JSONRPCResponse, int64) {
 	id := req.ID
 
-	// 1. tools/list introspection
-	if req.Method == "tools/list" {
+	// 1. MCP Protocol Handshake methods
+	switch req.Method {
+	case "initialize":
+		return &types.JSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      id,
+			Result: map[string]interface{}{
+				"protocolVersion": "2024-11-05",
+				"capabilities": map[string]interface{}{
+					"tools": map[string]interface{}{},
+				},
+				"serverInfo": map[string]interface{}{
+					"name":    "warden-native-gateway",
+					"version": "1.0.0",
+				},
+			},
+		}, 0
+
+	case "notifications/initialized":
+		return nil, 0
+
+	case "ping":
+		return &types.JSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      id,
+			Result:  map[string]interface{}{},
+		}, 0
+
+	case "tools/list":
 		p.mu.RLock()
 		toolList := make([]map[string]interface{}, 0, len(p.tools))
 		for _, t := range p.tools {
@@ -104,13 +131,15 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 			ID:      id,
 			Result:  map[string]interface{}{"tools": toolList},
 		}, 0
-	}
 
-	if req.Method != "tools/call" {
+	case "tools/call":
+		// Proceed to tool execution below
+
+	default:
 		return &types.JSONRPCResponse{
 			JSONRPC: "2.0",
 			ID:      id,
-			Error:   &types.JSONRPCError{Code: -32601, Message: "Method not found"},
+			Error:   &types.JSONRPCError{Code: -32601, Message: fmt.Sprintf("Method '%s' not found", req.Method)},
 		}, 0
 	}
 

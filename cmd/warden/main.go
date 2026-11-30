@@ -137,8 +137,10 @@ func runServe() {
 		}
 
 		resp, _ := proxy.HandleJSONRPC(rpcReq, token)
-		respBytes, _ := json.Marshal(resp)
-		fmt.Println(string(respBytes))
+		if resp != nil {
+			respBytes, _ := json.Marshal(resp)
+			fmt.Println(string(respBytes))
+		}
 	}
 }
 

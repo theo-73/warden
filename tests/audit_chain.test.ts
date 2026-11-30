@@ -66,6 +66,38 @@ test('Tamper-Evident Hash-Chained Audit Trail', async (t) => {
     assert.equal(replayed[2].event_type, 'BREAKER_TRIP');
   });
 
+  await t.test('cryptographically rotates audit log and chains checkpointing', async () => {
+    const rotateLogPath = 'test_audit_rotate.jsonl';
+    try { await fs.unlink(rotateLogPath); } catch {}
+
+    const rLogger = new HashChainedAuditLogger(rotateLogPath);
+    await rLogger.init();
+
+    await rLogger.logEvent('TOOL_CALL', 'lease-rot', { tool_name: 'step_1', decision: 'ALLOWED' });
+    await rLogger.logEvent('TOOL_CALL', 'lease-rot', { tool_name: 'step_2', decision: 'ALLOWED' });
+
+    const rotatedFile = await rLogger.rotate();
+    assert.ok(rotatedFile.includes('.rotated'));
+
+    // Verify rotated segment (TOOL_CALL, TOOL_CALL, ROTATION_CHECKPOINT)
+    const rotVerify = await verifyAuditChain(rotatedFile);
+    assert.equal(rotVerify.valid, true);
+    assert.equal(rotVerify.total_entries, 3);
+
+    // Continue logging to new file
+    const e4 = await rLogger.logEvent('TOOL_CALL', 'lease-rot', { tool_name: 'step_3', decision: 'ALLOWED' });
+    assert.equal(e4.sequence_id, 4);
+    assert.equal(e4.prev_entry_hash, rotVerify.head_hash);
+
+    // Verify new active segment
+    const newVerify = await verifyAuditChain(rotateLogPath);
+    assert.equal(newVerify.valid, true);
+    assert.equal(newVerify.total_entries, 1);
+
+    try { await fs.unlink(rotatedFile); } catch {}
+    try { await fs.unlink(rotateLogPath); } catch {}
+  });
+
   // Cleanup
   try { await fs.unlink(testLogPath); } catch {}
 });

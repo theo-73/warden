@@ -12,10 +12,81 @@ export class HashChainedAuditLogger {
   private _logFilePath: string;
   private _lastHash: string = GENESIS_HASH;
   private _sequenceId: number = 0;
+  private _maxSizeBytes: number = 0;
   private _writeQueue: Promise<void> = Promise.resolve();
 
-  constructor(logFilePath: string = 'warden_audit.jsonl') {
+  constructor(logFilePath: string = 'warden_audit.jsonl', options?: { maxSizeBytes?: number }) {
     this._logFilePath = logFilePath;
+    if (options?.maxSizeBytes) {
+      this._maxSizeBytes = options.maxSizeBytes;
+    } else if (process.env.WARDEN_AUDIT_MAX_BYTES) {
+      const parsed = parseInt(process.env.WARDEN_AUDIT_MAX_BYTES, 10);
+      if (Number.isFinite(parsed) && parsed > 0) this._maxSizeBytes = parsed;
+    }
+  }
+
+  public setMaxSizeBytes(maxBytes: number): void {
+    this._maxSizeBytes = maxBytes;
+  }
+
+  public async rotate(): Promise<string> {
+    return new Promise((resolve, reject) => {
+      this._writeQueue = this._writeQueue.then(async () => {
+        try {
+          const res = await this._rotateLocked();
+          resolve(res);
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+  }
+
+  private async _rotateLocked(): Promise<string> {
+    try {
+      const stat = await fs.stat(this._logFilePath);
+      if (stat.size === 0) return '';
+    } catch {
+      return '';
+    }
+
+    const nextSeq = this._sequenceId + 1;
+    const now = Date.now();
+    const payload = {
+      checkpoint_type: 'ROTATION',
+      timestamp: now,
+      total_entries: this._sequenceId,
+      head_hash: this._lastHash,
+      decision: 'ALLOWED' as const
+    };
+
+    const canonicalPayload = canonicalizeJson({
+      sequence_id: nextSeq,
+      timestamp: now,
+      prev_entry_hash: this._lastHash,
+      event_type: 'ROTATION_CHECKPOINT',
+      lease_id: 'system',
+      payload
+    });
+    const entryHash = computeSha256(canonicalPayload);
+
+    const entry: AuditLogEntry = {
+      sequence_id: nextSeq,
+      timestamp: now,
+      prev_entry_hash: this._lastHash,
+      event_type: 'ROTATION_CHECKPOINT',
+      lease_id: 'system',
+      payload,
+      entry_hash: entryHash
+    };
+
+    await fs.appendFile(this._logFilePath, JSON.stringify(entry) + '\n', 'utf-8');
+    this._sequenceId = nextSeq;
+    this._lastHash = entryHash;
+
+    const rotatedPath = `${this._logFilePath}.${now}.rotated`;
+    await fs.rename(this._logFilePath, rotatedPath);
+    return rotatedPath;
   }
 
   public get lastHash(): string {
@@ -62,7 +133,9 @@ export class HashChainedAuditLogger {
           // O(1) tail read: Re-sync with disk in case another process appended an entry
           try {
             const stat = await fs.stat(this._logFilePath);
-            if (stat.size > 0) {
+            if (this._maxSizeBytes > 0 && stat.size >= this._maxSizeBytes) {
+              await this._rotateLocked();
+            } else if (stat.size > 0) {
               const readSize = Math.min(stat.size, 4096);
               const handle = await fs.open(this._logFilePath, 'r');
               try {

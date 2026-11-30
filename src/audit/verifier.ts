@@ -23,29 +23,41 @@ export async function verifyAuditChain(logFilePath: string): Promise<Verificatio
       return { valid: true, total_entries: 0, head_hash: GENESIS_HASH };
     }
 
-    let expectedPrevHash = GENESIS_HASH;
+    let expectedPrevHash = '';
+    let expectedSeq = 0;
 
     for (let i = 0; i < lines.length; i++) {
       const entry = JSON.parse(lines[i]) as AuditLogEntry;
 
-      // Check sequence number
-      if (entry.sequence_id !== i + 1) {
-        return {
-          valid: false,
-          total_entries: lines.length,
-          corrupted_sequence_id: entry.sequence_id,
-          reason: `Broken sequence ID: expected ${i + 1}, found ${entry.sequence_id}`
-        };
-      }
-
-      // Check previous hash link
-      if (entry.prev_entry_hash !== expectedPrevHash) {
-        return {
-          valid: false,
-          total_entries: lines.length,
-          corrupted_sequence_id: entry.sequence_id,
-          reason: `Hash link mismatch at sequence ${entry.sequence_id}: expected ${expectedPrevHash}, found ${entry.prev_entry_hash}`
-        };
+      if (i === 0) {
+        expectedSeq = entry.sequence_id;
+        if (entry.sequence_id === 1 && entry.prev_entry_hash !== GENESIS_HASH) {
+          return {
+            valid: false,
+            total_entries: lines.length,
+            corrupted_sequence_id: 1,
+            reason: `Broken genesis hash: expected ${GENESIS_HASH}, found ${entry.prev_entry_hash}`
+          };
+        }
+        expectedPrevHash = entry.prev_entry_hash;
+      } else {
+        expectedSeq++;
+        if (entry.sequence_id !== expectedSeq) {
+          return {
+            valid: false,
+            total_entries: lines.length,
+            corrupted_sequence_id: entry.sequence_id,
+            reason: `Broken sequence ID: expected ${expectedSeq}, found ${entry.sequence_id}`
+          };
+        }
+        if (entry.prev_entry_hash !== expectedPrevHash) {
+          return {
+            valid: false,
+            total_entries: lines.length,
+            corrupted_sequence_id: entry.sequence_id,
+            reason: `Hash link mismatch at sequence ${entry.sequence_id}: expected ${expectedPrevHash}, found ${entry.prev_entry_hash}`
+          };
+        }
       }
 
       // Recompute entry hash

@@ -17,10 +17,11 @@ import (
 const GenesisHash = "0000000000000000000000000000000000000000000000000000000000000000"
 
 type HashChainedAuditLogger struct {
-	mu         sync.Mutex
-	filePath   string
-	lastHash   string
-	sequenceID int64
+	mu           sync.Mutex
+	filePath     string
+	lastHash     string
+	sequenceID   int64
+	MaxSizeBytes int64
 }
 
 func NewAuditLogger(filePath string) (*HashChainedAuditLogger, error) {
@@ -43,6 +44,76 @@ func NewAuditLogger(filePath string) (*HashChainedAuditLogger, error) {
 
 	return logger, nil
 }
+func (l *HashChainedAuditLogger) SetMaxSizeBytes(maxBytes int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.MaxSizeBytes = maxBytes
+}
+
+func (l *HashChainedAuditLogger) Rotate() (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.rotateLocked()
+}
+
+func (l *HashChainedAuditLogger) rotateLocked() (string, error) {
+	stat, err := os.Stat(l.filePath)
+	if err != nil || stat.Size() == 0 {
+		return "", nil
+	}
+
+	nextSeq := l.sequenceID + 1
+	now := time.Now().UnixMilli()
+	payload := map[string]interface{}{
+		"checkpoint_type": "ROTATION",
+		"timestamp":       now,
+		"total_entries":   l.sequenceID,
+		"head_hash":       l.lastHash,
+	}
+
+	canonical := map[string]interface{}{
+		"sequence_id":     nextSeq,
+		"timestamp":       now,
+		"prev_entry_hash": l.lastHash,
+		"event_type":      "ROTATION_CHECKPOINT",
+		"lease_id":        "system",
+		"payload":         payload,
+	}
+	b, _ := json.Marshal(canonical)
+	entryHash := lease.ComputeSHA256(b)
+
+	entry := &types.AuditLogEntry{
+		SequenceID:    nextSeq,
+		Timestamp:     now,
+		PrevEntryHash: l.lastHash,
+		EventType:     "ROTATION_CHECKPOINT",
+		LeaseID:       "system",
+		Payload:       payload,
+		EntryHash:     entryHash,
+	}
+
+	f, err := os.OpenFile(l.filePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		return "", err
+	}
+	entryJSON, _ := json.Marshal(entry)
+	_, writeErr := f.Write(append(entryJSON, '\n'))
+	_ = f.Close()
+	if writeErr != nil {
+		return "", writeErr
+	}
+
+	l.sequenceID = nextSeq
+	l.lastHash = entryHash
+
+	rotatedPath := fmt.Sprintf("%s.%d.rotated", l.filePath, now)
+	if err := os.Rename(l.filePath, rotatedPath); err != nil {
+		return "", err
+	}
+
+	return rotatedPath, nil
+}
+
 
 func (l *HashChainedAuditLogger) syncLastEntryFromDisk() {
 	f, err := os.Open(l.filePath)
@@ -97,6 +168,12 @@ func (l *HashChainedAuditLogger) LogEvent(
 
 	// O(1) tail read: Re-sync with disk state in case another process appended an entry
 	l.syncLastEntryFromDisk()
+
+	if l.MaxSizeBytes > 0 {
+		if stat, err := os.Stat(l.filePath); err == nil && stat.Size() >= l.MaxSizeBytes {
+			_, _ = l.rotateLocked()
+		}
+	}
 
 	nextSeq := l.sequenceID + 1
 	now := time.Now().UnixMilli()
@@ -161,7 +238,8 @@ func VerifyAuditChain(filePath string) VerificationResult {
 	scanner := bufio.NewScanner(f)
 	buf := make([]byte, 1024*1024)
 	scanner.Buffer(buf, 10*1024*1024)
-	var expectedPrev = GenesisHash
+	var expectedPrev = ""
+	var expectedSeq int64 = 0
 	var count int64 = 0
 
 	for scanner.Scan() {
@@ -175,12 +253,22 @@ func VerifyAuditChain(filePath string) VerificationResult {
 			return VerificationResult{Valid: false, CorruptedSequenceID: count, Reason: "corrupted JSON line"}
 		}
 
-		if entry.SequenceID != count {
-			return VerificationResult{Valid: false, CorruptedSequenceID: count, Reason: fmt.Sprintf("sequence ID gap: expected %d, got %d", count, entry.SequenceID)}
-		}
-
-		if entry.PrevEntryHash != expectedPrev {
-			return VerificationResult{Valid: false, CorruptedSequenceID: count, Reason: fmt.Sprintf("hash link mismatch at sequence %d", count)}
+		if count == 1 {
+			expectedSeq = entry.SequenceID
+			if entry.SequenceID == 1 {
+				if entry.PrevEntryHash != GenesisHash {
+					return VerificationResult{Valid: false, CorruptedSequenceID: entry.SequenceID, Reason: fmt.Sprintf("invalid genesis hash: expected %s, got %s", GenesisHash, entry.PrevEntryHash)}
+				}
+			}
+			expectedPrev = entry.PrevEntryHash
+		} else {
+			expectedSeq++
+			if entry.SequenceID != expectedSeq {
+				return VerificationResult{Valid: false, CorruptedSequenceID: entry.SequenceID, Reason: fmt.Sprintf("sequence ID gap: expected %d, got %d", expectedSeq, entry.SequenceID)}
+			}
+			if entry.PrevEntryHash != expectedPrev {
+				return VerificationResult{Valid: false, CorruptedSequenceID: entry.SequenceID, Reason: fmt.Sprintf("hash link mismatch at sequence %d", entry.SequenceID)}
+			}
 		}
 
 		canonical := map[string]interface{}{

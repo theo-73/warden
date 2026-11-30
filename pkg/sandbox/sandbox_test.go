@@ -71,6 +71,7 @@ func TestJobObjectCreationAndTermination(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("failed to start test process: %v", err)
 	}
+	defer func() { _ = cmd.Wait() }()
 
 	pid := cmd.Process.Pid
 	if pid <= 0 {

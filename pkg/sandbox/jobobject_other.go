@@ -47,7 +47,7 @@ func (j *JobObject) TerminateVerified() (time.Duration, bool, error) {
 				confirmed = true
 				break
 			}
-			time.Sleep(5 * time.Millisecond)
+			time.Sleep(1 * time.Millisecond)
 		}
 	}
 	latency := time.Since(t0)

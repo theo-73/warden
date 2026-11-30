@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Warden v2 - Command Line Interface
+ * Warden - Command Line Interface
  */
 
 import { issueLease } from '../src/lease/token.js';
@@ -34,7 +34,7 @@ async function main() {
 
   switch (command) {
     case 'start': {
-      console.log('🛡️  Starting Warden v2 Safety Harness & Monitor...');
+      console.log('🛡️  Starting Warden Safety Harness & Monitor...');
       const masterSecret = requireMasterSecret();
       const logger = new HashChainedAuditLogger('warden_audit.jsonl');
       await logger.init();
@@ -130,7 +130,7 @@ async function main() {
         break;
       }
 
-      console.log('🛡️  Starting Warden v2 Sandbox & Gatekeeper Proxy...');
+      console.log('🛡️  Starting Warden Sandbox & Gatekeeper Proxy...');
       const masterSecret = requireMasterSecret();
       const logger = new HashChainedAuditLogger('warden_audit.jsonl');
       await logger.init();
@@ -312,7 +312,7 @@ async function main() {
 
     default: {
       console.log(`
-Warden v2 - Fail-closed safety harness for unattended AI agents
+Warden - Fail-closed safety harness for unattended AI agents
 
 Usage:
   warden start                 Start Gatekeeper proxy & live monitor dashboard

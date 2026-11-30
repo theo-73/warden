@@ -1,5 +1,5 @@
 /**
- * Warden v2 - Fail-closed safety harness and capability lifecycle gatekeeper for AI agents
+ * Warden - Fail-closed safety harness and capability lifecycle gatekeeper for AI agents
  */
 
 export * from './types.js';

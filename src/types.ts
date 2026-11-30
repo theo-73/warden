@@ -1,5 +1,5 @@
 /**
- * Warden v2 - Core Type Definitions
+ * Warden - Core Type Definitions
  * Fail-closed safety harness & capability lifecycle gatekeeper for unattended AI agents
  */
 

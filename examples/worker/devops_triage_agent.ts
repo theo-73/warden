@@ -1,7 +1,7 @@
 /**
  * Unattended DevOps Triage Worker
  * Demonstrates an autonomous agent performing routine infrastructure checks
- * while operating safely under Warden v2's capability lease harness.
+ * while operating safely under Warden's capability lease harness.
  */
 
 import { randomUUID } from 'node:crypto';

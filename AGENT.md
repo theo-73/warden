@@ -1,7 +1,7 @@
 # AGENT SPECIFICATION: DevOps Triage Worker
 **Track:** Developer Workflow  
 **Runtime:** Autonomous / Unattended  
-**Harness:** Governed by Warden v2  
+**Harness:** Governed by Warden  
 
 ---
 

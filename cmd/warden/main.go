@@ -73,7 +73,7 @@ func main() {
 
 func printUsage() {
 	fmt.Print(`
-🛡️  Warden v2 - Fail-Closed Native Go Security Harness for AI Agents
+🛡️  Warden - Fail-Closed Native Go Security Harness for AI Agents
 
 Usage:
   warden start                   Start Gatekeeper proxy & live monitor dashboard
@@ -90,7 +90,7 @@ func runStart() {
 	secret := getMasterSecret()
 	port := getPort()
 
-	fmt.Println("🛡️  Starting Warden v2 Native Go Gateway...")
+	fmt.Println("🛡️  Starting Warden Native Go Gateway...")
 	logger, _ := audit.NewAuditLogger("warden_audit.jsonl")
 	proxy := gateway.NewGatekeeperProxy(secret, 1000, 300)
 

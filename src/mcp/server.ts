@@ -33,7 +33,7 @@ export class WardenMcpServer {
     this.server = new Server(
       {
         name: options?.name || 'warden-gatekeeper',
-        version: options?.version || '2.0.0'
+        version: options?.version || '1.0.0'
       },
       {
         capabilities: {
@@ -153,7 +153,7 @@ export class WardenMcpServer {
     const client = new Client(
       {
         name: clientInfo?.name || 'warden-agent-client',
-        version: clientInfo?.version || '2.0.0'
+        version: clientInfo?.version || '1.0.0'
       },
       {
         capabilities: {}

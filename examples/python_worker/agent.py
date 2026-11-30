@@ -1,6 +1,6 @@
 """
 DevOps Triage Autonomous Worker (Python 3.13)
-Governed by Warden v2 Native Security Harness
+Governed by Warden Native Security Harness
 """
 
 import os

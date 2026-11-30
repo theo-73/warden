@@ -46,34 +46,29 @@ export class WardenMcpServer {
   }
 
   private setupHandlers(): void {
-    // 1. tools/list: MCP tool enumeration with Warden Capability introspection
+    // 1. tools/list: MCP tool enumeration with Warden Capability introspection (preserves real schemas!)
     this.server.setRequestHandler(ListToolsRequestSchema, async () => {
       const tools = this.proxy.getRegisteredTools().map(t => ({
         name: t.name,
         description: t.description || `Warden governed capability: ${t.name}`,
-        inputSchema: {
+        inputSchema: (t.input_schema as any) || {
           type: 'object' as const,
           properties: {},
-          additionalProperties: true
+          additionalProperties: false
         }
       }));
       return { tools };
     });
 
     // 2. tools/call: Full fail-closed interception pipeline through GatekeeperProxy
-    this.server.setRequestHandler(CallToolRequestSchema, async (request, extra): Promise<CallToolResult> => {
+    this.server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
       const toolName = request.params.name;
-      const rawArgs = request.params.arguments || {};
+      const toolArgs: Record<string, unknown> = { ...(request.params.arguments || {}) };
 
-      // Separate metadata/lease tokens from user tool arguments
-      const toolArgs: Record<string, unknown> = { ...rawArgs };
+      // Keep lease tokens strictly out of model-visible tool arguments:
+      // only use server-bound out-of-band session lease or trusted request metadata.
       let leaseToken: string | undefined = this.defaultLeaseToken;
-
-      // Extract lease token from argument conventions or request metadata
-      if (typeof toolArgs._lease_token === 'string') {
-        leaseToken = toolArgs._lease_token as string;
-        delete toolArgs._lease_token;
-      } else if (typeof (request.params as any)._meta?.token === 'string') {
+      if (!leaseToken && typeof (request.params as any)._meta?.token === 'string') {
         leaseToken = (request.params as any)._meta.token;
       }
 

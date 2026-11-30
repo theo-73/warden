@@ -9,6 +9,8 @@ import (
 	"github.com/hackathon-raptors/warden/pkg/types"
 )
 
+func boolPtr(v bool) *bool { return &v }
+
 func TestUpstreamMCPReverseProxy(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "warden_upstream_test_*")
 	if err != nil {
@@ -91,15 +93,15 @@ rl.on('line', (line) => {
 				Args:    []string{mockServerPath},
 				Capabilities: map[string]UpstreamToolCapabilityConfig{
 					"calculate_tax": {
-						ReadsUntrusted:   false,
-						TouchesSensitive: false,
-						MutatesState:     false,
+						ReadsUntrusted:   boolPtr(false),
+						TouchesSensitive: boolPtr(false),
+						MutatesState:     boolPtr(false),
 						CostCents:        15,
 					},
 					"deploy_service": {
-						ReadsUntrusted:   false,
-						TouchesSensitive: true,
-						MutatesState:     true,
+						ReadsUntrusted:   boolPtr(false),
+						TouchesSensitive: boolPtr(true),
+						MutatesState:     boolPtr(true),
 						CostCents:        300,
 					},
 				},

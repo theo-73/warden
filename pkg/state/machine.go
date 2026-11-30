@@ -1,6 +1,7 @@
 package state
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
@@ -116,14 +117,15 @@ func (sm *StateMachine) Kill(reason string) {
 	sm.TransitionTo(types.StateKilled, reason, nil)
 }
 
-func (sm *StateMachine) OwnerResume(reason string) {
+func (sm *StateMachine) OwnerResume(reason string) error {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	if sm.current == types.StateKilled {
-		return
+		return fmt.Errorf("cannot resume session in terminal KILLED state")
 	}
 	sm.lastHeartbeat = time.Now()
 	sm.transitionLocked(types.StateActive, reason, nil)
+	return nil
 }
 
 func (sm *StateMachine) startHeartbeatWatcher() {

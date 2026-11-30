@@ -22,12 +22,14 @@ type HashChainedAuditLogger struct {
 	lastHash     string
 	sequenceID   int64
 	MaxSizeBytes int64
+	SyncOnWrite  bool
 }
 
 func NewAuditLogger(filePath string) (*HashChainedAuditLogger, error) {
 	logger := &HashChainedAuditLogger{
-		filePath: filePath,
-		lastHash: GenesisHash,
+		filePath:    filePath,
+		lastHash:    GenesisHash,
+		SyncOnWrite: true,
 	}
 
 	// Read existing file if present and verify integrity before appending
@@ -79,7 +81,10 @@ func (l *HashChainedAuditLogger) rotateLocked() (string, error) {
 		"lease_id":        "system",
 		"payload":         payload,
 	}
-	b, _ := json.Marshal(canonical)
+	b, err := lease.CanonicalizeJSON(canonical)
+	if err != nil {
+		b, _ = json.Marshal(canonical)
+	}
 	entryHash := lease.ComputeSHA256(b)
 
 	entry := &types.AuditLogEntry{
@@ -187,7 +192,7 @@ func (l *HashChainedAuditLogger) LogEvent(
 		"payload":         payload,
 	}
 
-	b, err := json.Marshal(canonical)
+	b, err := lease.CanonicalizeJSON(canonical)
 	if err != nil {
 		return nil, err
 	}
@@ -213,6 +218,11 @@ func (l *HashChainedAuditLogger) LogEvent(
 	entryJSON, _ := json.Marshal(entry)
 	if _, err := f.Write(append(entryJSON, '\n')); err != nil {
 		return nil, err
+	}
+	if l.SyncOnWrite {
+		if syncErr := f.Sync(); syncErr != nil {
+			return nil, fmt.Errorf("audit fsync failed: %w", syncErr)
+		}
 	}
 
 	l.sequenceID = nextSeq
@@ -279,7 +289,10 @@ func VerifyAuditChain(filePath string) VerificationResult {
 			"lease_id":        entry.LeaseID,
 			"payload":         entry.Payload,
 		}
-		b, _ := json.Marshal(canonical)
+		b, cErr := lease.CanonicalizeJSON(canonical)
+		if cErr != nil {
+			b, _ = json.Marshal(canonical)
+		}
 		recalculated := lease.ComputeSHA256(b)
 		if recalculated != entry.EntryHash {
 			return VerificationResult{Valid: false, CorruptedSequenceID: count, Reason: fmt.Sprintf("tampered payload detected at sequence %d", count)}

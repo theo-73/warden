@@ -22,7 +22,8 @@ test('Out-of-Process Kill Switch & Latency Benchmark', async (t) => {
     // Trigger kill switch
     const result = await daemon.executeKill(pid);
 
-    assert.equal(result.status, 'KILLED');
+    assert.equal(result.status, 'TERMINATION_CONFIRMED');
+    assert.equal(result.termination_confirmed, true);
     assert.ok(result.latency_ms > 0);
     // Verified sub-100ms target (with 250ms headroom for Windows taskkill.exe tree traversal)
     assert.ok(result.latency_ms < 250, `Kill latency was ${result.latency_ms}ms (expected <250ms)`);

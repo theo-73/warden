@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package sandbox
 
@@ -30,13 +30,28 @@ func (j *JobObject) ResumeProcess(cmd *exec.Cmd) error {
 }
 
 func (j *JobObject) Terminate() (time.Duration, error) {
+	latency, _, err := j.TerminateVerified()
+	return latency, err
+}
+
+func (j *JobObject) TerminateVerified() (time.Duration, bool, error) {
 	t0 := time.Now()
 	var err error
+	confirmed := true
 	if j.pgid > 0 {
 		err = syscall.Kill(-j.pgid, syscall.SIGKILL)
+		confirmed = false
+		deadline := time.Now().Add(250 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if !isOSProcessAlive(j.pgid) {
+				confirmed = true
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 	latency := time.Since(t0)
-	return latency, err
+	return latency, confirmed, err
 }
 
 func PrepareProcess(cmd *exec.Cmd) {

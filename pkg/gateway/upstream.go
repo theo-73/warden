@@ -2,22 +2,47 @@ package gateway
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/hackathon-raptors/warden/pkg/lease"
 	"github.com/hackathon-raptors/warden/pkg/types"
 )
 
+const (
+	defaultUpstreamInitTimeout = 5 * time.Second
+	defaultUpstreamCallTimeout = 15 * time.Second
+	maxUpstreamFrameBytes      = 1024 * 1024 // 1 MiB max line/frame
+)
+
+// minimalBaseEnv returns strictly safe OS execution baseline variables (NO host secrets).
+func minimalBaseEnv() []string {
+	allowKeys := []string{
+		"PATH", "SYSTEMROOT", "COMSPEC", "WINDIR",
+		"TEMP", "TMP", "HOME", "USERPROFILE", "LANG", "LC_ALL",
+	}
+	env := make([]string, 0, len(allowKeys))
+	for _, k := range allowKeys {
+		if val, ok := os.LookupEnv(k); ok && val != "" {
+			env = append(env, fmt.Sprintf("%s=%s", k, val))
+		}
+	}
+	return env
+}
+
 type UpstreamToolCapabilityConfig struct {
-	ReadsUntrusted   bool     `json:"reads_untrusted"`
-	TouchesSensitive bool     `json:"touches_sensitive"`
-	MutatesState     bool     `json:"mutates_state"`
+	ReadsUntrusted   *bool    `json:"reads_untrusted"`
+	TouchesSensitive *bool    `json:"touches_sensitive"`
+	MutatesState     *bool    `json:"mutates_state"`
 	ReadOnlyActions  []string `json:"read_only_actions,omitempty"`
 	CostCents        int64    `json:"cost_cents,omitempty"`
 }
@@ -26,7 +51,9 @@ type UpstreamServerConfig struct {
 	Name         string                                  `json:"name"`
 	Command      string                                  `json:"command"`
 	Args         []string                                `json:"args,omitempty"`
+	WorkingDir   string                                  `json:"working_dir,omitempty"`
 	Env          map[string]string                       `json:"env,omitempty"`
+	TimeoutMs    int64                                   `json:"timeout_ms,omitempty"`
 	Capabilities map[string]UpstreamToolCapabilityConfig `json:"capabilities,omitempty"`
 }
 
@@ -41,20 +68,40 @@ type UpstreamClient struct {
 	mu      sync.Mutex
 	pending map[int64]chan types.JSONRPCResponse
 	nextID  int64
-	done    chan struct{}
+	closed  bool
+	waitCh  chan error
 }
 
 func NewUpstreamClient(cfg UpstreamServerConfig) *UpstreamClient {
 	return &UpstreamClient{
 		Config:  cfg,
 		pending: make(map[int64]chan types.JSONRPCResponse),
-		done:    make(chan struct{}),
 	}
 }
 
+func (c *UpstreamClient) callTimeout() time.Duration {
+	if c.Config.TimeoutMs > 0 {
+		return time.Duration(c.Config.TimeoutMs) * time.Millisecond
+	}
+	return defaultUpstreamCallTimeout
+}
+
 func (c *UpstreamClient) Connect() error {
-	c.cmd = exec.Command(c.Config.Command, c.Config.Args...)
-	c.cmd.Env = os.Environ()
+	if strings.TrimSpace(c.Config.Command) == "" {
+		return fmt.Errorf("upstream %s missing command executable", c.Config.Name)
+	}
+	execPath, err := exec.LookPath(c.Config.Command)
+	if err != nil {
+		return fmt.Errorf("upstream %s executable %q not found: %w", c.Config.Name, c.Config.Command, err)
+	}
+
+	c.cmd = exec.Command(execPath, c.Config.Args...)
+	if c.Config.WorkingDir != "" {
+		c.cmd.Dir = c.Config.WorkingDir
+	}
+
+	// Minimal environment allowlist only — never inherit full os.Environ()
+	c.cmd.Env = minimalBaseEnv()
 	for k, v := range c.Config.Env {
 		c.cmd.Env = append(c.cmd.Env, fmt.Sprintf("%s=%s", k, v))
 	}
@@ -70,15 +117,32 @@ func (c *UpstreamClient) Connect() error {
 		return fmt.Errorf("failed to create stdout pipe for %s: %w", c.Config.Name, err)
 	}
 
+	stderr, err := c.cmd.StderrPipe()
+	if err != nil {
+		return fmt.Errorf("failed to create stderr pipe for %s: %w", c.Config.Name, err)
+	}
+
 	if err := c.cmd.Start(); err != nil {
 		return fmt.Errorf("failed to start upstream process %s: %w", c.Config.Name, err)
 	}
 
-	// Read loop
+	c.waitCh = make(chan error, 1)
+	go func() {
+		// Drain bounded stderr so child never deadlocks on full stderr pipe
+		_, _ = io.Copy(io.Discard, io.LimitReader(stderr, 64*1024))
+	}()
+
+	go func() {
+		waitErr := c.cmd.Wait()
+		c.waitCh <- waitErr
+		c.failAllPending(fmt.Errorf("upstream %s process exited (%v)", c.Config.Name, waitErr))
+	}()
+
+	// Bounded frame read loop
 	go func() {
 		scanner := bufio.NewScanner(stdout)
-		buf := make([]byte, 1024*1024)
-		scanner.Buffer(buf, 10*1024*1024)
+		buf := make([]byte, 64*1024)
+		scanner.Buffer(buf, maxUpstreamFrameBytes)
 
 		for scanner.Scan() {
 			line := scanner.Bytes()
@@ -110,15 +174,23 @@ func (c *UpstreamClient) Connect() error {
 				}
 			}
 		}
+		if err := scanner.Err(); err != nil {
+			c.failAllPending(fmt.Errorf("upstream %s stdout read error: %w", c.Config.Name, err))
+		} else {
+			c.failAllPending(fmt.Errorf("upstream %s stdout EOF", c.Config.Name))
+		}
 	}()
 
-	// Handshake
-	_, err = c.Call("initialize", map[string]interface{}{
+	// Bounded initialize handshake
+	initCtx, cancel := context.WithTimeout(context.Background(), defaultUpstreamInitTimeout)
+	defer cancel()
+	_, err = c.CallContext(initCtx, "initialize", map[string]interface{}{
 		"protocolVersion": "2024-11-05",
 		"capabilities":    map[string]interface{}{},
 		"clientInfo":      map[string]interface{}{"name": "warden-proxy", "version": "1.0.0"},
 	})
 	if err != nil {
+		c.Close()
 		return fmt.Errorf("upstream %s initialize failed: %w", c.Config.Name, err)
 	}
 
@@ -126,11 +198,34 @@ func (c *UpstreamClient) Connect() error {
 	return nil
 }
 
+func (c *UpstreamClient) failAllPending(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id, ch := range c.pending {
+		delete(c.pending, id)
+		ch <- types.JSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      id,
+			Error:   &types.JSONRPCError{Code: -32000, Message: err.Error()},
+		}
+	}
+}
+
 func (c *UpstreamClient) Call(method string, params interface{}) (*types.JSONRPCResponse, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), c.callTimeout())
+	defer cancel()
+	return c.CallContext(ctx, method, params)
+}
+
+func (c *UpstreamClient) CallContext(ctx context.Context, method string, params interface{}) (*types.JSONRPCResponse, error) {
 	id := atomic.AddInt64(&c.nextID, 1)
 	ch := make(chan types.JSONRPCResponse, 1)
 
 	c.mu.Lock()
+	if c.closed || c.stdin == nil {
+		c.mu.Unlock()
+		return nil, errors.New("upstream client closed")
+	}
 	c.pending[id] = ch
 	c.mu.Unlock()
 
@@ -142,21 +237,39 @@ func (c *UpstreamClient) Call(method string, params interface{}) (*types.JSONRPC
 	}
 	data, err := json.Marshal(req)
 	if err != nil {
+		c.removePending(id)
 		return nil, err
 	}
 
 	c.mu.Lock()
+	if c.closed || c.stdin == nil {
+		c.mu.Unlock()
+		c.removePending(id)
+		return nil, errors.New("upstream client closed")
+	}
 	_, err = c.stdin.Write(append(data, '\n'))
 	c.mu.Unlock()
 	if err != nil {
+		c.removePending(id)
 		return nil, err
 	}
 
-	resp := <-ch
-	if resp.Error != nil {
-		return nil, fmt.Errorf("upstream error (%d): %s", resp.Error.Code, resp.Error.Message)
+	select {
+	case resp := <-ch:
+		if resp.Error != nil {
+			return nil, fmt.Errorf("upstream error (%d): %s", resp.Error.Code, resp.Error.Message)
+		}
+		return &resp, nil
+	case <-ctx.Done():
+		c.removePending(id)
+		return nil, fmt.Errorf("upstream %s call %q timed out or cancelled: %w", c.Config.Name, method, ctx.Err())
 	}
-	return &resp, nil
+}
+
+func (c *UpstreamClient) removePending(id int64) {
+	c.mu.Lock()
+	delete(c.pending, id)
+	c.mu.Unlock()
 }
 
 func (c *UpstreamClient) Notify(method string, params interface{}) error {
@@ -172,19 +285,38 @@ func (c *UpstreamClient) Notify(method string, params interface{}) error {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed || c.stdin == nil {
+		return errors.New("upstream client closed")
+	}
 	_, err = c.stdin.Write(append(data, '\n'))
 	return err
 }
 
 func (c *UpstreamClient) Close() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.closed = true
 	if c.stdin != nil {
 		_ = c.stdin.Close()
+		c.stdin = nil
 	}
-	if c.cmd != nil && c.cmd.Process != nil {
-		_ = c.cmd.Process.Kill()
+	cmd := c.cmd
+	waitCh := c.waitCh
+	c.mu.Unlock()
+
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+		if waitCh != nil {
+			select {
+			case <-waitCh:
+			case <-time.After(1 * time.Second):
+			}
+		}
 	}
+	c.failAllPending(errors.New("upstream connection closed"))
 }
 
 type UpstreamManager struct {
@@ -203,6 +335,9 @@ func (m *UpstreamManager) RegisterConfigFile(configPath string) (int, error) {
 	data, err := os.ReadFile(configPath)
 	if err != nil {
 		return 0, err
+	}
+	if err := lease.ValidateJSONSafety(data, 32); err != nil {
+		return 0, fmt.Errorf("unsafe warden config JSON: %w", err)
 	}
 	var cfg WardenConfigFile
 	if err := json.Unmarshal(data, &cfg); err != nil {
@@ -223,7 +358,9 @@ func (m *UpstreamManager) RegisterConfig(cfg WardenConfigFile) (int, error) {
 		}
 		m.clients = append(m.clients, client)
 
-		resp, err := client.Call("tools/list", map[string]interface{}{})
+		ctx, cancel := context.WithTimeout(context.Background(), client.callTimeout())
+		resp, err := client.CallContext(ctx, "tools/list", map[string]interface{}{})
+		cancel()
 		if err != nil {
 			return totalRegistered, fmt.Errorf("failed to list tools for %s: %w", upstreamCfg.Name, err)
 		}
@@ -243,25 +380,28 @@ func (m *UpstreamManager) RegisterConfig(cfg WardenConfigFile) (int, error) {
 				continue
 			}
 			toolName, _ := tMap["name"].(string)
+			if toolName == "" {
+				continue
+			}
 			desc, _ := tMap["description"].(string)
 			inputSchema := tMap["inputSchema"]
 
-			customCap := upstreamCfg.Capabilities[toolName]
-
-			// Schema hash for shadow poisoning defense
-			rawToolBytes, _ := json.Marshal(tMap)
-			schemaHash := lease.ComputeSHA256(rawToolBytes)
+			// Fail closed: require explicit reviewed risk metadata for every upstream tool
+			customCap, hasCap := upstreamCfg.Capabilities[toolName]
+			if !hasCap || customCap.ReadsUntrusted == nil || customCap.TouchesSensitive == nil || customCap.MutatesState == nil {
+				return totalRegistered, fmt.Errorf("upstream tool %q on %q lacks complete reviewed risk metadata (fail-closed)", toolName, upstreamCfg.Name)
+			}
 
 			cap := types.ToolCapability{
 				Name:             toolName,
 				Description:      desc,
-				ReadsUntrusted:   customCap.ReadsUntrusted,
-				TouchesSensitive: customCap.TouchesSensitive,
-				MutatesState:     customCap.MutatesState,
+				ReadsUntrusted:   *customCap.ReadsUntrusted,
+				TouchesSensitive: *customCap.TouchesSensitive,
+				MutatesState:     *customCap.MutatesState,
 				ReadOnlyActions:  customCap.ReadOnlyActions,
-				SchemaHash:       schemaHash,
 				InputSchema:      inputSchema,
 			}
+			cap.SchemaHash = lease.HashToolDefinition(cap)
 
 			capturedClient := client
 			capturedName := toolName

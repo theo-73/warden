@@ -53,6 +53,9 @@ export function hashToolDefinition(tool: ToolCapability): string {
     touches_sensitive: !!tool.touches_sensitive,
     mutates_state: !!tool.mutates_state
   };
+  if (tool.read_only_actions && tool.read_only_actions.length > 0) {
+    canonical.read_only_actions = tool.read_only_actions;
+  }
   if (tool.input_schema !== undefined && tool.input_schema !== null) {
     canonical.input_schema = tool.input_schema;
   }

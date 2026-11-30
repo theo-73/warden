@@ -137,7 +137,8 @@ export interface AuditLogEntry {
 }
 
 export interface KillSwitchResult {
-  status: 'KILLED';
+  status: 'TERMINATION_CONFIRMED' | 'TERMINATION_UNCONFIRMED' | 'KILLED';
+  termination_confirmed?: boolean;
   latency_ms: number;
   terminated_pids: number[];
   timestamp: number;

@@ -10,7 +10,15 @@ export function createMockBillingTool(): ToolHandler {
       reads_untrusted: false,
       touches_sensitive: true,
       mutates_state: true,
-      read_only_actions: ['get_balance']
+      read_only_actions: ['get_balance'],
+      input_schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action: { type: 'string', enum: ['get_balance', 'charge', 'refund'] },
+          amount_cents: { type: 'number', exclusiveMinimum: 0 }
+        }
+      }
     },
     cost_cents: 200, // $2.00 default per charge
     estimate_cost: (args) => {
@@ -71,7 +79,18 @@ export function createMockInboxTool(): ToolHandler {
       description: 'Mock enterprise inbox tool for reading and sending alerts',
       reads_untrusted: true,
       touches_sensitive: false,
-      mutates_state: true
+      mutates_state: true,
+      input_schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action: { type: 'string', enum: ['list', 'read', 'send'] },
+          id: { type: 'string' },
+          to: { type: 'string' },
+          subject: { type: 'string' },
+          body: { type: 'string' }
+        }
+      }
     },
     cost_cents: 10,
     handler: async (args) => {
@@ -106,7 +125,16 @@ export function createMockFsTool(): ToolHandler {
       description: 'Sandboxed filesystem tool for workspace configuration and logs',
       reads_untrusted: false,
       touches_sensitive: true,
-      mutates_state: true
+      mutates_state: true,
+      input_schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action: { type: 'string', enum: ['read', 'write', 'list'] },
+          path: { type: 'string' },
+          content: { type: 'string' }
+        }
+      }
     },
     cost_cents: 5,
     handler: async (args) => {

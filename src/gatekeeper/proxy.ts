@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import Ajv2020 from 'ajv/dist/2020.js';
+import addFormats from 'ajv-formats';
 import { WardenStateMachine } from '../state/machine.js';
 import { SpendBreaker } from '../breakers/spend.js';
 import { RepetitionBreaker } from '../breakers/repetition.js';
@@ -48,8 +50,13 @@ export class GatekeeperProxy extends EventEmitter {
 
   private _masterSecret: string;
   private _tools: Map<string, ToolHandler> = new Map();
+  private _compiledValidators: Map<string, (data: unknown) => boolean> = new Map();
+  private _ajv: any;
   private _activeAbortControllers: Map<string | number, AbortController> = new Map();
   private _leaseSpendBreakers: Map<string, SpendBreaker> = new Map();
+  private _leaseRepetitionBreakers: Map<string, RepetitionBreaker> = new Map();
+  private _leaseErrorBreakers: Map<string, ErrorBurstBreaker> = new Map();
+  private _repetitionThreshold: number;
   private _sessionCapabilities: Map<string, ToolCapability[]> = new Map();
 
   public get masterSecret(): string {
@@ -63,10 +70,16 @@ export class GatekeeperProxy extends EventEmitter {
   constructor(options: GatekeeperOptions) {
     super();
     this._masterSecret = options.masterSecret;
+    this._repetitionThreshold = options.repetitionThreshold ?? 3;
     this.stateMachine = new WardenStateMachine(options.heartbeatTtlSeconds ?? 300);
     this.spendBreaker = new SpendBreaker(options.initialBudgetLimitCents ?? 1000);
-    this.repetitionBreaker = new RepetitionBreaker(options.repetitionThreshold ?? 3);
+    this.repetitionBreaker = new RepetitionBreaker(this._repetitionThreshold);
     this.errorBreaker = new ErrorBurstBreaker(5, 60000);
+
+    const AjvCtor = (Ajv2020 as any).default || Ajv2020;
+    const addFormatsFn = (addFormats as any).default || addFormats;
+    this._ajv = new AjvCtor({ allErrors: true, strict: false });
+    addFormatsFn(this._ajv);
 
     // Forward state changes
     this.stateMachine.on('change', (evt) => this.emit('state_change', evt));
@@ -74,6 +87,16 @@ export class GatekeeperProxy extends EventEmitter {
 
   public registerTool(handler: ToolHandler): void {
     this._tools.set(handler.capability.name, handler);
+    if (handler.capability.input_schema && typeof handler.capability.input_schema === 'object') {
+      try {
+        const validate = this._ajv.compile(handler.capability.input_schema);
+        this._compiledValidators.set(handler.capability.name, validate);
+      } catch {
+        this._compiledValidators.delete(handler.capability.name);
+      }
+    } else {
+      this._compiledValidators.delete(handler.capability.name);
+    }
   }
 
   public getRegisteredTools(): ToolCapability[] {
@@ -89,12 +112,12 @@ export class GatekeeperProxy extends EventEmitter {
   ): Promise<InterceptResult> {
     const id = request.id;
 
-    // 1. Handle tools/list (Read-only introspection)
+    // 1. Handle tools/list (Read-only introspection preserving actual input schemas)
     if (request.method === 'tools/list') {
       const toolList = this.getRegisteredTools().map(t => ({
         name: t.name,
         description: t.description,
-        inputSchema: { type: 'object' }
+        inputSchema: t.input_schema || { type: 'object', additionalProperties: false }
       }));
       return {
         allowed: true,
@@ -274,7 +297,7 @@ export class GatekeeperProxy extends EventEmitter {
     const projectedCaps = [...sessionCaps, invocationCap];
     const ruleCheck = analyzeCapabilityGraph(projectedCaps);
 
-    if (ruleCheck.violates_rule_of_two && !effective.has_owner_override) {
+    if (ruleCheck.violates_rule_of_two) {
       this.stateMachine.tripBreaker('RULE_OF_TWO_VIOLATION', ruleCheck.reason || 'Rule of Two blast radius violation');
       this.emit('tool_call', {
         id,
@@ -364,8 +387,38 @@ export class GatekeeperProxy extends EventEmitter {
       };
     }
 
-    // 8. Circuit Breaker: Repetition / Loop Detection
-    const loopCheck = this.repetitionBreaker.recordCall(toolName, toolArgs);
+    // 7b. Strict JSON Schema Argument Validation
+    const argValidator = this._compiledValidators.get(toolName);
+    if (argValidator && !argValidator(toolArgs)) {
+      this.emit('tool_call', {
+        id,
+        tool_name: toolName,
+        arguments: toolArgs,
+        cost_cents: 0,
+        decision: 'BLOCKED',
+        error: `Execution denied: invalid arguments for ${toolName}`,
+        timestamp: Date.now()
+      });
+      return {
+        allowed: false,
+        response: makeJsonRpcError(id, { code: -32602, message: `Invalid arguments for ${toolName}` }),
+        cost_cents: 0,
+        state_after: this.stateMachine.state
+      };
+    }
+
+    // 8. Circuit Breaker: Per-lease Repetition / Loop Detection
+    let leaseRep = this._leaseRepetitionBreakers.get(leaseId);
+    if (!leaseRep) {
+      leaseRep = new RepetitionBreaker(this._repetitionThreshold);
+      this._leaseRepetitionBreakers.set(leaseId, leaseRep);
+    }
+    let leaseErr = this._leaseErrorBreakers.get(leaseId);
+    if (!leaseErr) {
+      leaseErr = new ErrorBurstBreaker(5, 60000);
+      this._leaseErrorBreakers.set(leaseId, leaseErr);
+    }
+    const loopCheck = leaseRep.recordCall(toolName, toolArgs);
     if (loopCheck.isLoop) {
       this.stateMachine.tripBreaker('LOOP', `Identical consecutive calls to '${toolName}' threshold exceeded (${loopCheck.consecutiveCount})`);
       this.emit('tool_call', {
@@ -466,19 +519,65 @@ export class GatekeeperProxy extends EventEmitter {
         this._sessionCapabilities.set(leaseId, sessionCaps);
       }
 
-      // Reconcile dynamic actual cost if reported by tool
-      const actualCost = typeof result === 'object' && result !== null && ('_actual_cost_cents' in (result as Record<string, unknown>) || 'actual_cost_cents' in (result as Record<string, unknown>))
+      // Reconcile dynamic actual cost atomically if reported by tool
+      const hasDynamicCost =
+        typeof result === 'object' &&
+        result !== null &&
+        ('_actual_cost_cents' in (result as Record<string, unknown>) ||
+          'actual_cost_cents' in (result as Record<string, unknown>));
+
+      const actualCost = hasDynamicCost
         ? Number((result as any)._actual_cost_cents ?? (result as any).actual_cost_cents)
         : cost;
 
-      if (actualCost !== cost) {
+      if (!Number.isFinite(actualCost) || actualCost < 0 || actualCost > 1e12) {
         leaseBreaker.release(cost);
         this.spendBreaker.release(cost);
-        const leaseOk = leaseBreaker.reserve(actualCost);
-        const globalOk = this.spendBreaker.reserve(actualCost);
-        if (!leaseOk || !globalOk) {
-          this.stateMachine.tripBreaker('SPEND', `Action dynamic cost (${actualCost}c) exceeded remaining budget`);
+        this.stateMachine.tripBreaker('SPEND', `Invalid or negative dynamic cost reported by ${toolName}`);
+        return {
+          allowed: false,
+          response: makeJsonRpcError(id, WARDEN_ERRORS.ERR_BUDGET_EXCEEDED, {
+            reason: 'Invalid negative or non-finite dynamic cost reported'
+          }),
+          cost_cents: 0,
+          state_after: this.stateMachine.state
+        };
+      }
+
+      if (actualCost > cost) {
+        const delta = actualCost - cost;
+        if (!leaseBreaker.reserve(delta)) {
+          leaseBreaker.release(cost);
+          this.spendBreaker.release(cost);
+          this.stateMachine.tripBreaker('SPEND', `Action dynamic cost (${actualCost}c) exceeded remaining lease budget`);
+          return {
+            allowed: false,
+            response: makeJsonRpcError(id, WARDEN_ERRORS.ERR_BUDGET_EXCEEDED, {
+              attempted_cents: actualCost,
+              remaining_budget: leaseBreaker.remainingBudgetCents
+            }),
+            cost_cents: 0,
+            state_after: this.stateMachine.state
+          };
         }
+        if (!this.spendBreaker.reserve(delta)) {
+          leaseBreaker.release(actualCost);
+          this.spendBreaker.release(cost);
+          this.stateMachine.tripBreaker('SPEND', `Action dynamic cost (${actualCost}c) exceeded remaining global budget`);
+          return {
+            allowed: false,
+            response: makeJsonRpcError(id, WARDEN_ERRORS.ERR_BUDGET_EXCEEDED, {
+              attempted_cents: actualCost,
+              remaining_budget: this.spendBreaker.remainingBudgetCents
+            }),
+            cost_cents: 0,
+            state_after: this.stateMachine.state
+          };
+        }
+      } else if (actualCost < cost) {
+        const diff = cost - actualCost;
+        leaseBreaker.release(diff);
+        this.spendBreaker.release(diff);
       }
 
       // Commit spend upon successful execution on both lease and global breakers
@@ -506,8 +605,8 @@ export class GatekeeperProxy extends EventEmitter {
       this.spendBreaker.release(cost);
       const errMsg = err instanceof Error ? err.message : String(err);
 
-      // Record error for error burst breaker
-      const errCheck = this.errorBreaker.recordError();
+      // Record error for per-lease error burst breaker
+      const errCheck = leaseErr.recordError();
       if (errCheck.tripped) {
         this.stateMachine.tripBreaker('ERROR_BURST', `Error burst threshold exceeded (${errCheck.errorCount} errors in window)`);
       }

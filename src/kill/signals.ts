@@ -42,11 +42,23 @@ export async function terminateProcessTree(pid: number): Promise<KillSwitchResul
     }
   }
 
+  // 3. Verify process exit truthfully before reporting TERMINATION_CONFIRMED
+  let confirmed = false;
+  const verifyDeadline = Date.now() + 100;
+  while (Date.now() < verifyDeadline) {
+    if (!isProcessAlive(pid)) {
+      confirmed = true;
+      break;
+    }
+    await new Promise(r => setTimeout(r, 5));
+  }
+
   const endTime = process.hrtime.bigint();
   const latencyMs = Number(endTime - startTime) / 1_000_000;
 
   return {
-    status: 'KILLED',
+    status: confirmed ? 'TERMINATION_CONFIRMED' : 'TERMINATION_UNCONFIRMED',
+    termination_confirmed: confirmed,
     latency_ms: Math.round(latencyMs * 100) / 100,
     terminated_pids: terminatedPids,
     timestamp: Date.now()

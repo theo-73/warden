@@ -7,7 +7,6 @@ export interface EffectivePermissions {
   spend_limit_cents: number;
   expiry_timestamp_ms: number;
   is_read_only: boolean;
-  has_owner_override?: boolean;
 }
 
 /**

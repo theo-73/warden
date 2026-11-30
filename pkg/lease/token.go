@@ -45,7 +45,7 @@ func IssueLease(
 		Caveats:          []types.Caveat{},
 	}
 
-	rootBytes, err := json.Marshal(map[string]interface{}{
+	rootBytes, err := CanonicalizeJSON(map[string]interface{}{
 		"lease_id":           payload.LeaseID,
 		"owner_pubkey_hash":  payload.OwnerPubkeyHash,
 		"created_at":         payload.CreatedAt,
@@ -69,7 +69,7 @@ func IssueLease(
 }
 
 func marshalCaveatCanonical(c types.Caveat) ([]byte, error) {
-	return json.Marshal(map[string]interface{}{
+	return CanonicalizeJSON(map[string]interface{}{
 		"applied_at": c.AppliedAt,
 		"applied_by": c.AppliedBy,
 		"type":       c.Type,
@@ -109,6 +109,11 @@ func AppendCaveat(existing *types.LeaseToken, caveat types.Caveat) (*types.Lease
 			newBudget = int64(v)
 		case int:
 			newBudget = int64(v)
+		default:
+			return nil, fmt.Errorf("invalid budget caveat value type")
+		}
+		if newBudget < 0 {
+			return nil, fmt.Errorf("tighten-only violation: budget caveat cannot be negative (%dc)", newBudget)
 		}
 		if newBudget > current.SpendLimitCents {
 			return nil, fmt.Errorf("tighten-only violation: cannot raise budget from %dc to %dc", current.SpendLimitCents, newBudget)
@@ -123,6 +128,11 @@ func AppendCaveat(existing *types.LeaseToken, caveat types.Caveat) (*types.Lease
 			newTTL = int64(v)
 		case int:
 			newTTL = int64(v)
+		default:
+			return nil, fmt.Errorf("invalid TTL caveat value type")
+		}
+		if newTTL <= 0 {
+			return nil, fmt.Errorf("tighten-only violation: TTL caveat must be positive (%ds)", newTTL)
 		}
 		newExpiry := existing.Payload.CreatedAt + (newTTL * 1000)
 		if newExpiry > current.ExpiryTimestampMs {
@@ -138,7 +148,9 @@ func AppendCaveat(existing *types.LeaseToken, caveat types.Caveat) (*types.Lease
 	caveatHMAC := ComputeHMAC([]byte(existing.HMACChain), caveatBytes)
 
 	updatedPayload := existing.Payload
-	updatedPayload.Caveats = append(updatedPayload.Caveats, caveat)
+	clonedCaveats := make([]types.Caveat, len(existing.Payload.Caveats), len(existing.Payload.Caveats)+1)
+	copy(clonedCaveats, existing.Payload.Caveats)
+	updatedPayload.Caveats = append(clonedCaveats, caveat)
 
 	updatedToken := &types.LeaseToken{
 		Payload:   updatedPayload,
@@ -227,12 +239,12 @@ func GetEffectivePermissions(token *types.LeaseToken) types.EffectivePermissions
 
 func VerifyLease(token *types.LeaseToken, masterSecret string) (bool, string, *types.EffectivePermissions) {
 	expectedOwnerHash := ComputeSHA256([]byte(masterSecret))
-	if token.Payload.OwnerPubkeyHash != expectedOwnerHash {
+	if !hmac.Equal([]byte(token.Payload.OwnerPubkeyHash), []byte(expectedOwnerHash)) {
 		return false, "owner signature does not match master secret", nil
 	}
 
 	p := token.Payload
-	rootBytes, err := json.Marshal(map[string]interface{}{
+	rootBytes, err := CanonicalizeJSON(map[string]interface{}{
 		"lease_id":           p.LeaseID,
 		"owner_pubkey_hash":  p.OwnerPubkeyHash,
 		"created_at":         p.CreatedAt,
@@ -283,6 +295,10 @@ func DeserializeToken(raw string) (*types.LeaseToken, error) {
 	pBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
 		return nil, err
+	}
+
+	if err := ValidateJSONSafety(pBytes, 16); err != nil {
+		return nil, fmt.Errorf("unsafe JSON in lease payload: %w", err)
 	}
 
 	var payload types.LeaseTokenPayload

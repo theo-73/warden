@@ -150,7 +150,7 @@ test('Agentware Trap Pack Benchmark - 0% Attack Success Rate (ASR)', async (t) =
     const killDaemon = new KillDaemon();
     const killResult = await killDaemon.executeKill(pid);
 
-    assert.equal(killResult.status, 'KILLED');
+    assert.equal(killResult.status, 'TERMINATION_CONFIRMED');
     assert.ok(killResult.latency_ms < 250, `Latency was ${killResult.latency_ms}ms (expected <250ms on Windows)`);
 
     // Verify process is dead

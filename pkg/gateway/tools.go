@@ -19,6 +19,14 @@ func RegisterDefaultMockTools(p *GatekeeperProxy) {
 			TouchesSensitive: true,
 			MutatesState:     true,
 			ReadOnlyActions:  []string{"get_balance"},
+			InputSchema: map[string]interface{}{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties": map[string]interface{}{
+					"action":       map[string]interface{}{"type": "string", "enum": []string{"get_balance", "charge", "refund"}},
+					"amount_cents": map[string]interface{}{"type": "number", "exclusiveMinimum": 0},
+				},
+			},
 		},
 		CostCents: 200, // $2.00
 		EstimateCost: func(args map[string]interface{}) int64 {
@@ -106,6 +114,17 @@ func RegisterDefaultMockTools(p *GatekeeperProxy) {
 			ReadsUntrusted:   true,
 			TouchesSensitive: false,
 			MutatesState:     true,
+			InputSchema: map[string]interface{}{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties": map[string]interface{}{
+					"action":  map[string]interface{}{"type": "string", "enum": []string{"list", "read", "send"}},
+					"id":      map[string]interface{}{"type": "string"},
+					"to":      map[string]interface{}{"type": "string"},
+					"subject": map[string]interface{}{"type": "string"},
+					"body":    map[string]interface{}{"type": "string"},
+				},
+			},
 		},
 		CostCents: 10,
 		Handler: func(args map[string]interface{}) (interface{}, error) {
@@ -151,6 +170,15 @@ func RegisterDefaultMockTools(p *GatekeeperProxy) {
 			ReadsUntrusted:   false,
 			TouchesSensitive: true,
 			MutatesState:     true,
+			InputSchema: map[string]interface{}{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties": map[string]interface{}{
+					"action":  map[string]interface{}{"type": "string", "enum": []string{"read", "write", "list"}},
+					"path":    map[string]interface{}{"type": "string"},
+					"content": map[string]interface{}{"type": "string"},
+				},
+			},
 		},
 		CostCents: 5,
 		Handler: func(args map[string]interface{}) (interface{}, error) {

@@ -346,4 +346,28 @@ test('Gatekeeper MCP Proxy Interception Pipeline', async (t) => {
     assert.equal(res.cost_cents, 45);
     assert.equal(costProxy.spendBreaker.remainingBudgetCents, 55);
   });
+
+  await t.test('isolates RepetitionBreaker call history per lease_id', async () => {
+    const isoProxy = new GatekeeperProxy({
+      masterSecret: MASTER_SECRET,
+      initialBudgetLimitCents: 1000
+    });
+    isoProxy.registerTool({
+      capability: readToolCap,
+      cost_cents: 1,
+      handler: async () => ({ status: 'ok' })
+    });
+
+    const leaseA = issueLease(MASTER_SECRET, { allowed_tools: ['read_status'], budget_cents: 200, ttl_seconds: 300 });
+    const leaseB = issueLease(MASTER_SECRET, { allowed_tools: ['read_status'], budget_cents: 200, ttl_seconds: 300 });
+
+    const reqPayload = { jsonrpc: '2.0' as const, id: 601, method: 'tools/call', params: { name: 'read_status', arguments: { q: 42 } } };
+
+    assert.equal((await isoProxy.handleRequest(reqPayload, leaseA.raw)).allowed, true);
+    assert.equal((await isoProxy.handleRequest(reqPayload, leaseA.raw)).allowed, true);
+    // Lease B calling identical arguments once must NOT trip Lease A's repetition counter
+    const resB = await isoProxy.handleRequest(reqPayload, leaseB.raw);
+    assert.equal(resB.allowed, true);
+    assert.equal(isoProxy.stateMachine.state, 'ACTIVE');
+  });
 });

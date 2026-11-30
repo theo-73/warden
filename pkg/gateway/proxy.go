@@ -1,10 +1,14 @@
 package gateway
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/hackathon-raptors/warden/pkg/breakers"
 	"github.com/hackathon-raptors/warden/pkg/lease"
@@ -16,37 +20,69 @@ type ToolHandlerFunc func(args map[string]interface{}) (interface{}, error)
 type CostEstimatorFunc func(args map[string]interface{}) int64
 
 type RegisteredTool struct {
-	Capability   types.ToolCapability
-	CostCents    int64
-	EstimateCost CostEstimatorFunc
-	Handler      ToolHandlerFunc
+	Capability     types.ToolCapability
+	CostCents      int64
+	EstimateCost   CostEstimatorFunc
+	Handler        ToolHandlerFunc
+	compiledSchema *jsonschema.Schema
 }
 
 type GatekeeperProxy struct {
-	mu           sync.RWMutex
-	leaseMu      sync.RWMutex
-	MasterSecret string
-	StateMachine *state.StateMachine
-	Spend        *breakers.SpendBreaker
-	leaseSpend   map[string]*breakers.SpendBreaker
-	sessionCaps  map[string][]types.ToolCapability
-	Repetition   *breakers.RepetitionBreaker
-	ErrorBurst   *breakers.ErrorBurstBreaker
-	tools        map[string]RegisteredTool
-	eventCh      chan map[string]interface{}
+	mu                  sync.RWMutex
+	leaseMu             sync.RWMutex
+	MasterSecret        string
+	StrictSchemaPinning bool
+	StateMachine        *state.StateMachine
+	Spend               *breakers.SpendBreaker
+	leaseSpend          map[string]*breakers.SpendBreaker
+	leaseRepetition     map[string]*breakers.RepetitionBreaker
+	leaseErrorBurst     map[string]*breakers.ErrorBurstBreaker
+	sessionCaps         map[string][]types.ToolCapability
+	Repetition          *breakers.RepetitionBreaker
+	ErrorBurst          *breakers.ErrorBurstBreaker
+	repetitionThreshold int
+	tools               map[string]RegisteredTool
+	eventCh             chan map[string]interface{}
+}
+
+func compileToolInputSchema(rawSchema interface{}) *jsonschema.Schema {
+	if rawSchema == nil {
+		return nil
+	}
+	b, err := json.Marshal(rawSchema)
+	if err != nil {
+		return nil
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(b))
+	if err != nil {
+		return nil
+	}
+	c := jsonschema.NewCompiler()
+	c.AssertFormat()
+	if err := c.AddResource("tool-schema.json", doc); err != nil {
+		return nil
+	}
+	sch, err := c.Compile("tool-schema.json")
+	if err != nil {
+		return nil
+	}
+	return sch
 }
 
 func NewGatekeeperProxy(masterSecret string, initialBudgetCents int64, heartbeatTTL int) *GatekeeperProxy {
 	proxy := &GatekeeperProxy{
-		MasterSecret: masterSecret,
-		StateMachine: state.NewStateMachine(heartbeatTTL),
-		Spend:        breakers.NewSpendBreaker(initialBudgetCents),
-		leaseSpend:   make(map[string]*breakers.SpendBreaker),
-		sessionCaps:  make(map[string][]types.ToolCapability),
-		Repetition:   breakers.NewRepetitionBreaker(3),
-		ErrorBurst:   breakers.NewErrorBurstBreaker(5, 60),
-		tools:        make(map[string]RegisteredTool),
-		eventCh:      make(chan map[string]interface{}, 4096),
+		MasterSecret:        masterSecret,
+		StateMachine:        state.NewStateMachine(heartbeatTTL),
+		Spend:               breakers.NewSpendBreaker(initialBudgetCents),
+		leaseSpend:          make(map[string]*breakers.SpendBreaker),
+		leaseRepetition:     make(map[string]*breakers.RepetitionBreaker),
+		leaseErrorBurst:     make(map[string]*breakers.ErrorBurstBreaker),
+		sessionCaps:         make(map[string][]types.ToolCapability),
+		Repetition:          breakers.NewRepetitionBreaker(3),
+		ErrorBurst:          breakers.NewErrorBurstBreaker(5, 60),
+		repetitionThreshold: 3,
+		tools:               make(map[string]RegisteredTool),
+		eventCh:             make(chan map[string]interface{}, 4096),
 	}
 	RegisterDefaultMockTools(proxy)
 	return proxy
@@ -55,6 +91,9 @@ func NewGatekeeperProxy(masterSecret string, initialBudgetCents int64, heartbeat
 func (p *GatekeeperProxy) RegisterTool(tool RegisteredTool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if tool.compiledSchema == nil && tool.Capability.InputSchema != nil {
+		tool.compiledSchema = compileToolInputSchema(tool.Capability.InputSchema)
+	}
 	p.tools[tool.Capability.Name] = tool
 }
 
@@ -120,10 +159,14 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 		p.mu.RLock()
 		toolList := make([]map[string]interface{}, 0, len(p.tools))
 		for _, t := range p.tools {
+			var schema interface{} = t.Capability.InputSchema
+			if schema == nil {
+				schema = map[string]interface{}{"type": "object", "additionalProperties": false}
+			}
 			toolList = append(toolList, map[string]interface{}{
 				"name":        t.Capability.Name,
 				"description": t.Capability.Description,
-				"inputSchema": map[string]string{"type": "object"},
+				"inputSchema": schema,
 			})
 		}
 		p.mu.RUnlock()
@@ -326,8 +369,23 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 		}, 0
 	}
 
-	// 7. Schema drift check
-	if pinnedHash, hasHash := token.Payload.ToolSchemaHashes[toolName]; hasHash {
+	// 7. Schema drift check (fail closed when hashes are pinned or StrictSchemaPinning is enabled)
+	pinnedHash, hasHash := token.Payload.ToolSchemaHashes[toolName]
+	if !hasHash && (p.StrictSchemaPinning || len(token.Payload.ToolSchemaHashes) > 0) {
+		p.StateMachine.TripBreaker("SCHEMA_DRIFT", fmt.Sprintf("Tool '%s' missing pinned schema hash in lease", toolName))
+		p.emit(map[string]interface{}{
+			"tool_name": toolName,
+			"decision":  "BLOCKED",
+			"error":     fmt.Sprintf("Execution denied: tool '%s' missing pinned schema digest", toolName),
+			"timestamp": time.Now().UnixMilli(),
+		})
+		return &types.JSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      id,
+			Error:   &types.JSONRPCError{Code: -32006, Message: "Execution denied: missing pinned schema digest"},
+		}, 0
+	}
+	if hasHash {
 		currHash := lease.HashToolDefinition(tool.Capability)
 		if currHash != pinnedHash {
 			p.StateMachine.TripBreaker("SCHEMA_DRIFT", fmt.Sprintf("Tool '%s' description drifted from pinned hash", toolName))
@@ -345,8 +403,54 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 		}
 	}
 
-	// 8. Repetition loop breaker
-	isLoop, count := p.Repetition.RecordCall(toolName, toolArgs)
+	// 7b. Strict JSON Schema argument validation before execution
+	if tool.compiledSchema != nil {
+		argBytes, _ := json.Marshal(toolArgs)
+		normArgs, normErr := jsonschema.UnmarshalJSON(bytes.NewReader(argBytes))
+		if normErr != nil {
+			return &types.JSONRPCResponse{
+				JSONRPC: "2.0",
+				ID:      id,
+				Error:   &types.JSONRPCError{Code: -32602, Message: "Invalid tool arguments encoding"},
+			}, 0
+		}
+		if valErr := tool.compiledSchema.Validate(normArgs); valErr != nil {
+			p.emit(map[string]interface{}{
+				"tool_name": toolName,
+				"decision":  "BLOCKED",
+				"error":     fmt.Sprintf("Argument schema validation failed: %v", valErr),
+				"timestamp": time.Now().UnixMilli(),
+			})
+			return &types.JSONRPCResponse{
+				JSONRPC: "2.0",
+				ID:      id,
+				Error:   &types.JSONRPCError{Code: -32602, Message: fmt.Sprintf("Invalid arguments for %s: %v", toolName, valErr)},
+			}, 0
+		}
+	}
+
+	// 8. Per-lease repetition loop breaker
+	p.leaseMu.Lock()
+	lRep, repExists := p.leaseRepetition[leaseID]
+	if !repExists {
+		lRep = breakers.NewRepetitionBreaker(p.repetitionThreshold)
+		p.leaseRepetition[leaseID] = lRep
+	}
+	lErrBurst, errExists := p.leaseErrorBurst[leaseID]
+	if !errExists {
+		lErrBurst = breakers.NewErrorBurstBreaker(5, 60)
+		p.leaseErrorBurst[leaseID] = lErrBurst
+	}
+	lb, exists := p.leaseSpend[token.Payload.LeaseID]
+	if !exists {
+		lb = breakers.NewSpendBreaker(effective.SpendLimitCents)
+		p.leaseSpend[token.Payload.LeaseID] = lb
+	} else {
+		lb.LowerBudget(effective.SpendLimitCents)
+	}
+	p.leaseMu.Unlock()
+
+	isLoop, count := lRep.RecordCall(toolName, toolArgs)
 	if isLoop {
 		p.StateMachine.TripBreaker("LOOP", fmt.Sprintf("Recursive identical call threshold exceeded (%d)", count))
 		p.emit(map[string]interface{}{
@@ -361,17 +465,6 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 			Error:   &types.JSONRPCError{Code: -32005, Message: fmt.Sprintf("Execution denied: recursive loop detected (%d consecutive calls)", count)},
 		}, 0
 	}
-
-	// Lookup or create per-lease spend breaker
-	p.leaseMu.Lock()
-	lb, exists := p.leaseSpend[token.Payload.LeaseID]
-	if !exists {
-		lb = breakers.NewSpendBreaker(effective.SpendLimitCents)
-		p.leaseSpend[token.Payload.LeaseID] = lb
-	} else {
-		lb.LowerBudget(effective.SpendLimitCents)
-	}
-	p.leaseMu.Unlock()
 
 	// 9. Spend breaker (Atomic Pre-Commit Reservation on both lease & global)
 	cost := tool.CostCents
@@ -418,7 +511,7 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 	if err != nil {
 		lb.Release(cost)      // Release reservation on failure
 		p.Spend.Release(cost) // Release reservation on failure
-		if p.ErrorBurst.RecordError() {
+		if lErrBurst.RecordError() {
 			p.StateMachine.TripBreaker("ERROR_BURST", "Rapid consecutive tool execution errors")
 		}
 		p.emit(map[string]interface{}{
@@ -449,38 +542,81 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 	}
 	p.leaseMu.Unlock()
 
-	// Dynamic actual cost reconciliation
+	// Dynamic actual cost reconciliation (atomic delta reservation & fail-closed on invalid/overrun cost)
 	actualCost := cost
 	if resultMap, ok := result.(map[string]interface{}); ok {
-		if rawCost, exists := resultMap["_actual_cost_cents"]; exists {
+		var rawCost interface{}
+		var exists bool
+		if rawCost, exists = resultMap["_actual_cost_cents"]; !exists {
+			rawCost, exists = resultMap["actual_cost_cents"]
+		}
+		if exists {
 			switch v := rawCost.(type) {
 			case int64:
 				actualCost = v
 			case float64:
-				actualCost = int64(v)
+				if v != v || v < 0 || v > 1e12 {
+					actualCost = -1
+				} else {
+					actualCost = int64(v)
+				}
 			case int:
 				actualCost = int64(v)
-			}
-		} else if rawCost, exists := resultMap["actual_cost_cents"]; exists {
-			switch v := rawCost.(type) {
-			case int64:
-				actualCost = v
-			case float64:
-				actualCost = int64(v)
-			case int:
-				actualCost = int64(v)
+			default:
+				actualCost = -1
 			}
 		}
 	}
 
-	if actualCost != cost {
+	if actualCost < 0 {
 		lb.Release(cost)
 		p.Spend.Release(cost)
-		leaseOk := lb.Reserve(actualCost)
-		globalOk := p.Spend.Reserve(actualCost)
-		if !leaseOk || !globalOk {
-			p.StateMachine.TripBreaker("SPEND", fmt.Sprintf("Action dynamic cost (%dc) exceeded remaining budget", actualCost))
+		p.StateMachine.TripBreaker("SPEND", fmt.Sprintf("Invalid negative or malformed dynamic cost reported by %s", toolName))
+		return &types.JSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      id,
+			Error:   &types.JSONRPCError{Code: -32004, Message: "Execution halted: invalid negative/malformed dynamic cost reported"},
+		}, 0
+	}
+
+	if actualCost > cost {
+		delta := actualCost - cost
+		if !lb.Reserve(delta) {
+			lb.Release(cost)
+			p.Spend.Release(cost)
+			p.StateMachine.TripBreaker("SPEND", fmt.Sprintf("Action dynamic cost (%dc) exceeded remaining lease budget", actualCost))
+			p.emit(map[string]interface{}{
+				"tool_name": toolName,
+				"decision":  "BLOCKED",
+				"error":     fmt.Sprintf("Dynamic cost (%dc) exceeded remaining lease budget", actualCost),
+				"timestamp": time.Now().UnixMilli(),
+			})
+			return &types.JSONRPCResponse{
+				JSONRPC: "2.0",
+				ID:      id,
+				Error:   &types.JSONRPCError{Code: -32004, Message: "Execution halted: dynamic cost exceeded lease budget"},
+			}, 0
 		}
+		if !p.Spend.Reserve(delta) {
+			lb.Release(actualCost)
+			p.Spend.Release(cost)
+			p.StateMachine.TripBreaker("SPEND", fmt.Sprintf("Action dynamic cost (%dc) exceeded remaining global budget", actualCost))
+			p.emit(map[string]interface{}{
+				"tool_name": toolName,
+				"decision":  "BLOCKED",
+				"error":     fmt.Sprintf("Dynamic cost (%dc) exceeded remaining global budget", actualCost),
+				"timestamp": time.Now().UnixMilli(),
+			})
+			return &types.JSONRPCResponse{
+				JSONRPC: "2.0",
+				ID:      id,
+				Error:   &types.JSONRPCError{Code: -32004, Message: "Execution halted: dynamic cost exceeded global budget"},
+			}, 0
+		}
+	} else if actualCost < cost {
+		diff := cost - actualCost
+		lb.Release(diff)
+		p.Spend.Release(diff)
 	}
 
 	// Commit spend upon success on both lease & global breakers

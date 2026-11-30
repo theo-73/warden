@@ -18,7 +18,9 @@ var (
 )
 
 type JobObject struct {
-	handle windows.Handle
+	handle      windows.Handle
+	assignedPID int
+	procHandle  windows.Handle
 }
 
 func CreateJobSandbox() (*JobObject, error) {
@@ -60,12 +62,14 @@ func (j *JobObject) AssignProcess(cmd *exec.Cmd) error {
 	if err != nil {
 		return fmt.Errorf("failed to open process handle: %w", err)
 	}
-	defer windows.CloseHandle(hProcess)
 
 	err = windows.AssignProcessToJobObject(j.handle, hProcess)
 	if err != nil {
+		_ = windows.CloseHandle(hProcess)
 		return fmt.Errorf("failed to assign process to job object: %w", err)
 	}
+	j.assignedPID = cmd.Process.Pid
+	j.procHandle = hProcess
 	return nil
 }
 
@@ -92,11 +96,36 @@ func (j *JobObject) ResumeProcess(cmd *exec.Cmd) error {
 }
 
 func (j *JobObject) Terminate() (time.Duration, error) {
+	latency, _, err := j.TerminateVerified()
+	return latency, err
+}
+
+// TerminateVerified invokes TerminateJobObject and waits on handles/PIDs to confirm termination.
+func (j *JobObject) TerminateVerified() (time.Duration, bool, error) {
 	t0 := time.Now()
 	err := windows.TerminateJobObject(j.handle, 1)
+	confirmed := err == nil
+
+	if j.procHandle != 0 {
+		ev, waitErr := windows.WaitForSingleObject(j.procHandle, 250)
+		confirmed = confirmed && waitErr == nil && ev == windows.WAIT_OBJECT_0
+		_ = windows.CloseHandle(j.procHandle)
+		j.procHandle = 0
+	} else if j.assignedPID > 0 {
+		deadline := time.Now().Add(250 * time.Millisecond)
+		confirmed = false
+		for time.Now().Before(deadline) {
+			if !isOSProcessAlive(j.assignedPID) {
+				confirmed = true
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
 	latency := time.Since(t0)
 	_ = windows.CloseHandle(j.handle)
-	return latency, err
+	return latency, confirmed, err
 }
 
 func PrepareProcess(cmd *exec.Cmd) {

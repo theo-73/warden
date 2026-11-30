@@ -8,13 +8,16 @@ import type { ToolCapability } from '../types.js';
  */
 export function verifyToolSchemaIntegrity(
   tool: ToolCapability,
-  pinnedHashes: Record<string, string>
+  pinnedHashes: Record<string, string>,
+  strict: boolean = false
 ): { valid: boolean; currentHash: string; expectedHash?: string } {
   const currentHash = hashToolDefinition(tool);
   const expectedHash = pinnedHashes[tool.name];
 
   if (!expectedHash) {
-    // If no pinned hash exists, default to pinned at current
+    if (strict || Object.keys(pinnedHashes).length > 0) {
+      return { valid: false, currentHash };
+    }
     return { valid: true, currentHash };
   }
 

@@ -82,10 +82,14 @@ export class KillDaemon extends EventEmitter {
     let maxLatency = 0;
     const terminated: number[] = [];
 
+    let allConfirmed = true;
     for (const pid of pidsToKill) {
       const result = await terminateProcessTree(pid);
       this._workers.delete(pid);
       terminated.push(...result.terminated_pids);
+      if (result.status !== 'TERMINATION_CONFIRMED') {
+        allConfirmed = false;
+      }
       if (result.latency_ms > maxLatency) {
         maxLatency = result.latency_ms;
       }
@@ -94,7 +98,8 @@ export class KillDaemon extends EventEmitter {
     this._syncPersistedWorkers();
 
     const aggregated: KillSwitchResult = {
-      status: 'KILLED',
+      status: allConfirmed ? 'TERMINATION_CONFIRMED' : 'TERMINATION_UNCONFIRMED',
+      termination_confirmed: allConfirmed,
       latency_ms: maxLatency,
       terminated_pids: terminated,
       timestamp: Date.now()

@@ -23,6 +23,7 @@ export interface ToolCapability {
   reads_untrusted: boolean;   // e.g., web scraping, untrusted email content
   touches_sensitive: boolean; // e.g., private keys, database credentials, PII
   mutates_state: boolean;     // e.g., send_email, charge_card, delete_file
+  read_only_actions?: string[]; // e.g., ['get_balance', 'search', 'status']
   description?: string;
   schema_hash?: string;       // SHA-256 of tool definition
   input_schema?: unknown;     // JSON schema of tool arguments
@@ -116,7 +117,9 @@ export interface AuditLogEntry {
     | 'STATE_TRANSITION'
     | 'SUPERVISOR_ACTION'
     | 'KILL_TRIGGERED'
-    | 'OWNER_RESUME';
+    | 'OWNER_RESUME'
+    | 'ROTATION_CHECKPOINT'
+    | (string & {});
   lease_id: string;
   payload: {
     tool_name?: string;
@@ -124,10 +127,11 @@ export interface AuditLogEntry {
     cost_cents?: number;
     state_from?: WardenState;
     state_to?: WardenState;
-    decision: 'ALLOWED' | 'BLOCKED' | 'HALTED';
+    decision?: 'ALLOWED' | 'BLOCKED' | 'HALTED';
     rationale?: string;
     breaker_type?: BreakerTripType;
     details?: Record<string, unknown>;
+    [key: string]: unknown;
   };
   entry_hash: string;
 }

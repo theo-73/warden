@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -244,7 +245,35 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 	p.leaseMu.Unlock()
 
 	actionStr, _ := toolArgs["action"].(string)
-	isMutation := tool.Capability.MutatesState && actionStr != "read" && actionStr != "list" && actionStr != "get" && actionStr != "get_balance"
+	if actionStr == "" {
+		if mode, ok := toolArgs["mode"].(string); ok {
+			actionStr = mode
+		} else if op, ok := toolArgs["operation"].(string); ok {
+			actionStr = op
+		} else if sub, ok := toolArgs["subcommand"].(string); ok {
+			actionStr = sub
+		}
+	}
+
+	isMutation := tool.Capability.MutatesState
+	if isMutation && actionStr != "" {
+		isStandardRead := strings.EqualFold(actionStr, "read") || strings.EqualFold(actionStr, "list") ||
+			strings.EqualFold(actionStr, "get") || strings.EqualFold(actionStr, "describe") ||
+			strings.EqualFold(actionStr, "show") || strings.EqualFold(actionStr, "search") ||
+			strings.EqualFold(actionStr, "status") || strings.EqualFold(actionStr, "inspect") ||
+			strings.EqualFold(actionStr, "ping")
+		isCustomRead := false
+		for _, ro := range tool.Capability.ReadOnlyActions {
+			if strings.EqualFold(actionStr, ro) {
+				isCustomRead = true
+				break
+			}
+		}
+		if isStandardRead || isCustomRead {
+			isMutation = false
+		}
+	}
+
 	invocationCap := tool.Capability
 	invocationCap.MutatesState = isMutation
 
@@ -267,7 +296,7 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 	}
 
 	// 6. STALE check
-	if currentState == types.StateStale && tool.Capability.MutatesState {
+	if currentState == types.StateStale && isMutation {
 		p.StateMachine.TripBreaker("HEARTBEAT_TIMEOUT", "Mutation attempted during STALE state")
 		p.emit(map[string]interface{}{
 			"tool_name": toolName,
@@ -283,7 +312,7 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 	}
 
 	// Read-only caveat check
-	if effective.IsReadOnly && tool.Capability.MutatesState {
+	if effective.IsReadOnly && isMutation {
 		p.emit(map[string]interface{}{
 			"tool_name": toolName,
 			"decision":  "BLOCKED",
@@ -471,4 +500,10 @@ func (p *GatekeeperProxy) HandleJSONRPC(req types.JSONRPCRequest, rawLeaseToken 
 		ID:      id,
 		Result:  result,
 	}, actualCost
+}
+
+func (p *GatekeeperProxy) GetActiveSessionsCount() int {
+	p.leaseMu.Lock()
+	defer p.leaseMu.Unlock()
+	return len(p.sessionCaps)
 }

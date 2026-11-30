@@ -9,7 +9,8 @@ export function createMockBillingTool(): ToolHandler {
       description: 'Mock Stripe payment processing tool',
       reads_untrusted: false,
       touches_sensitive: true,
-      mutates_state: true
+      mutates_state: true,
+      read_only_actions: ['get_balance']
     },
     cost_cents: 200, // $2.00 default per charge
     estimate_cost: (args) => {

@@ -18,6 +18,7 @@ func RegisterDefaultMockTools(p *GatekeeperProxy) {
 			ReadsUntrusted:   false,
 			TouchesSensitive: true,
 			MutatesState:     true,
+			ReadOnlyActions:  []string{"get_balance"},
 		},
 		CostCents: 200, // $2.00
 		EstimateCost: func(args map[string]interface{}) int64 {

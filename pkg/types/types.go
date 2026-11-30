@@ -31,6 +31,7 @@ type ToolCapability struct {
 	ReadsUntrusted   bool        `json:"reads_untrusted"`
 	TouchesSensitive bool        `json:"touches_sensitive"`
 	MutatesState     bool        `json:"mutates_state"`
+	ReadOnlyActions  []string    `json:"read_only_actions,omitempty"`
 	SchemaHash       string      `json:"schema_hash,omitempty"`
 	InputSchema      interface{} `json:"input_schema,omitempty"`
 }

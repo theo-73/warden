@@ -249,7 +249,23 @@ export class GatekeeperProxy extends EventEmitter {
     // 5b. Rule-of-Two Runtime Blast Radius Enforcement
     const leaseId = leaseToken.payload.lease_id;
     const sessionCaps = this._sessionCapabilities.get(leaseId) || [];
-    const isMutation = toolHandler.capability.mutates_state && !['read', 'list', 'get', 'get_balance'].includes(String(toolArgs.action || ''));
+    const rawAction = String(
+      toolArgs.action ?? toolArgs.mode ?? toolArgs.operation ?? toolArgs.subcommand ?? ''
+    ).toLowerCase();
+
+    let isMutation = toolHandler.capability.mutates_state;
+    if (isMutation && rawAction) {
+      const standardReadVerbs = new Set([
+        'read', 'list', 'get', 'describe', 'show', 'search', 'status', 'inspect', 'ping'
+      ]);
+      const customReadActions = new Set(
+        (toolHandler.capability.read_only_actions || []).map((a) => a.toLowerCase())
+      );
+      if (standardReadVerbs.has(rawAction) || customReadActions.has(rawAction)) {
+        isMutation = false;
+      }
+    }
+
     const invocationCap: ToolCapability = {
       ...toolHandler.capability,
       mutates_state: isMutation
@@ -280,7 +296,7 @@ export class GatekeeperProxy extends EventEmitter {
     }
 
     // 6. STALE state check (mutations prohibited during stale heartbeat)
-    if (this.stateMachine.state === 'STALE' && toolHandler.capability.mutates_state) {
+    if (this.stateMachine.state === 'STALE' && isMutation) {
       this.stateMachine.tripBreaker('HEARTBEAT_TIMEOUT', 'Mutation attempted during STALE heartbeat state');
       this.emit('tool_call', {
         id,
@@ -300,7 +316,7 @@ export class GatekeeperProxy extends EventEmitter {
     }
 
     // Read-only caveat check
-    if (effective.is_read_only && toolHandler.capability.mutates_state) {
+    if (effective.is_read_only && isMutation) {
       this.emit('tool_call', {
         id,
         tool_name: toolName,
@@ -526,5 +542,9 @@ export class GatekeeperProxy extends EventEmitter {
       abortedCount++;
     }
     return abortedCount;
+  }
+
+  public getActiveSessionsCount(): number {
+    return this._sessionCapabilities.size;
   }
 }

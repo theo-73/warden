@@ -11,7 +11,7 @@
     "build": "tsc",
     "start": "tsx bin/warden.ts start",
     "serve": "tsx bin/warden.ts serve",
-    "test": "tsx --test tests/lease.test.ts tests/cross_engine_lease.test.ts tests/state_breakers.test.ts tests/gatekeeper.test.ts tests/kill_switch.test.ts tests/audit_chain.test.ts tests/trap_pack.test.ts tests/mcp_server.test.ts",
+    "test": "tsx --test tests/lease.test.ts tests/cross_engine_lease.test.ts tests/state_breakers.test.ts tests/gatekeeper.test.ts tests/kill_switch.test.ts tests/audit_chain.test.ts tests/trap_pack.test.ts tests/mcp_server.test.ts tests/security_fixes.test.ts",
     "issue": "tsx bin/warden.ts issue",
     "kill": "tsx bin/warden.ts kill",
     "verify": "tsx bin/warden.ts verify",

@@ -24,8 +24,11 @@ export class SpendBreaker {
   }
 
   public lowerBudget(newLimitCents: number): void {
-    if (typeof newLimitCents === 'number' && Number.isFinite(newLimitCents) && newLimitCents >= 0 && newLimitCents < this._budgetLimitCents) {
-      this._budgetLimitCents = newLimitCents;
+    if (typeof newLimitCents === 'number' && Number.isFinite(newLimitCents) && newLimitCents >= 0) {
+      const cleanLimit = Math.round(newLimitCents);
+      if (cleanLimit < this._budgetLimitCents) {
+        this._budgetLimitCents = cleanLimit;
+      }
     }
   }
 
@@ -36,7 +39,8 @@ export class SpendBreaker {
     if (typeof estimatedCostCents !== 'number' || !Number.isFinite(estimatedCostCents) || estimatedCostCents < 0) {
       return false;
     }
-    return (this._cumulativeSpendCents + this._reservedSpendCents + estimatedCostCents) <= this._budgetLimitCents;
+    const cleanCost = Math.round(estimatedCostCents);
+    return (this._cumulativeSpendCents + this._reservedSpendCents + cleanCost) <= this._budgetLimitCents;
   }
 
   /**
@@ -46,10 +50,11 @@ export class SpendBreaker {
     if (typeof costCents !== 'number' || !Number.isFinite(costCents) || costCents < 0) {
       return false;
     }
-    if ((this._cumulativeSpendCents + this._reservedSpendCents + costCents) > this._budgetLimitCents) {
+    const cleanCost = Math.round(costCents);
+    if ((this._cumulativeSpendCents + this._reservedSpendCents + cleanCost) > this._budgetLimitCents) {
       return false;
     }
-    this._reservedSpendCents += costCents;
+    this._reservedSpendCents += cleanCost;
     return true;
   }
 
@@ -63,8 +68,9 @@ export class SpendBreaker {
     if (typeof costCents !== 'number' || !Number.isFinite(costCents) || costCents < 0) {
       return { tripped: true, remaining: this.remainingBudgetCents };
     }
-    this._reservedSpendCents = Math.max(0, this._reservedSpendCents - costCents);
-    this._cumulativeSpendCents += costCents;
+    const cleanCost = Math.round(costCents);
+    this._reservedSpendCents = Math.max(0, this._reservedSpendCents - cleanCost);
+    this._cumulativeSpendCents += cleanCost;
     const tripped = this._cumulativeSpendCents >= this._budgetLimitCents;
     return {
       tripped,
@@ -79,7 +85,7 @@ export class SpendBreaker {
     if (typeof costCents !== 'number' || !Number.isFinite(costCents) || costCents < 0) {
       return;
     }
-    this._reservedSpendCents = Math.max(0, this._reservedSpendCents - costCents);
+    this._reservedSpendCents = Math.max(0, this._reservedSpendCents - Math.round(costCents));
   }
 
   /**

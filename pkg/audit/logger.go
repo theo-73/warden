@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +50,20 @@ func (l *HashChainedAuditLogger) LogEvent(
 ) (*types.AuditLogEntry, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
+	// Re-sync with disk state in case another process appended an entry
+	if data, err := os.ReadFile(l.filePath); err == nil && len(data) > 0 {
+		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+		if len(lines) > 0 && lines[len(lines)-1] != "" {
+			var lastEntry types.AuditLogEntry
+			if err := json.Unmarshal([]byte(lines[len(lines)-1]), &lastEntry); err == nil {
+				if lastEntry.SequenceID >= l.sequenceID {
+					l.sequenceID = lastEntry.SequenceID
+					l.lastHash = lastEntry.EntryHash
+				}
+			}
+		}
+	}
 
 	nextSeq := l.sequenceID + 1
 	now := time.Now().UnixMilli()

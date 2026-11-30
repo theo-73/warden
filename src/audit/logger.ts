@@ -58,8 +58,21 @@ export class HashChainedAuditLogger {
     // Serialize writes through a promise chain to prevent hash forks
     return new Promise((resolve, reject) => {
       this._writeQueue = this._writeQueue.then(async () => {
-        const nextSeq = this._sequenceId + 1;
         try {
+          // Re-sync with disk in case another process appended an entry
+          try {
+            const diskContent = await fs.readFile(this._logFilePath, 'utf-8');
+            const lines = diskContent.trim().split('\n').filter(Boolean);
+            if (lines.length > 0) {
+              const lastDiskEntry = JSON.parse(lines[lines.length - 1]) as AuditLogEntry;
+              if (lastDiskEntry && lastDiskEntry.sequence_id >= this._sequenceId) {
+                this._sequenceId = lastDiskEntry.sequence_id;
+                this._lastHash = lastDiskEntry.entry_hash;
+              }
+            }
+          } catch {}
+
+          const nextSeq = this._sequenceId + 1;
           const prevHash = this._lastHash;
           const timestamp = Date.now();
 

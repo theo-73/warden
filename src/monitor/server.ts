@@ -1,5 +1,6 @@
 import { createServer, IncomingMessage, ServerResponse } from 'node:http';
 import { promises as fs } from 'node:fs';
+import { timingSafeEqual, randomBytes } from 'node:crypto';
 import { GatekeeperProxy } from '../gatekeeper/proxy.js';
 import { KillDaemon } from '../kill/daemon.js';
 import { HashChainedAuditLogger } from '../audit/logger.js';
@@ -11,6 +12,7 @@ import type { JSONRPCRequest } from '../types.js';
 
 export interface MonitorServerOptions {
   port: number;
+  host?: string;
   proxy: GatekeeperProxy;
   killDaemon: KillDaemon;
   logger: HashChainedAuditLogger;
@@ -18,9 +20,18 @@ export interface MonitorServerOptions {
 
 export function startMonitorServer(options: MonitorServerOptions) {
   const { port, proxy, killDaemon, logger } = options;
+  const host = options.host || process.env.WARDEN_HOST || '127.0.0.1';
+  const operatorToken = randomBytes(24).toString('hex');
   const sseClients = new Set<ServerResponse>();
   const defaultMcpServer = new WardenMcpServer(proxy);
   const activeMcpTransports = new Map<string, SSEServerTransport>();
+
+  function safeTokenCompare(provided: string, expected: string): boolean {
+    if (!provided || !expected) return false;
+    const bufA = Buffer.from(provided, 'utf-8');
+    const bufB = Buffer.from(expected, 'utf-8');
+    return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+  }
 
   function broadcastSSE(eventType: string, data: unknown) {
     const message = `event: ${eventType}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -31,8 +42,17 @@ export function startMonitorServer(options: MonitorServerOptions) {
 
   function checkAuth(req: IncomingMessage, url: URL): boolean {
     const authHeader = req.headers['authorization'] || '';
-    const token = authHeader.replace(/^Bearer\s+/i, '') || url.searchParams.get('token');
-    return token === proxy.masterSecret;
+    const token = authHeader.replace(/^Bearer\s+/i, '');
+    if (!token) {
+      // Check operator cookie for browser sessions
+      const cookieHeader = req.headers['cookie'] || '';
+      const match = cookieHeader.match(/warden_operator=([a-f0-9]+)/);
+      if (match && safeTokenCompare(match[1], operatorToken)) {
+        return true;
+      }
+      return false;
+    }
+    return safeTokenCompare(token, operatorToken) || safeTokenCompare(token, proxy.masterSecret);
   }
 
   // Hook proxy events into SSE stream
@@ -69,24 +89,35 @@ export function startMonitorServer(options: MonitorServerOptions) {
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
       return res.end();
     }
 
-    // 1. Dashboard UI (Inject secret so browser session can authenticate control requests)
+    // 1. Dashboard UI (Inject ephemeral operator token, NEVER the root masterSecret)
     if (url.pathname === '/' || url.pathname === '/monitor') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Set-Cookie': `warden_operator=${operatorToken}; Path=/; HttpOnly; SameSite=Strict`,
+        'Cache-Control': 'no-store, max-age=0'
+      });
       const htmlWithSecret = MONITOR_HTML.replace(
         '</head>',
-        `<script>window.__WARDEN_SECRET = ${JSON.stringify(proxy.masterSecret)};</script></head>`
+        `<script>window.__WARDEN_OPERATOR_TOKEN = ${JSON.stringify(operatorToken)}; window.__WARDEN_SECRET = ${JSON.stringify(operatorToken)};</script></head>`
       );
       return res.end(htmlWithSecret);
     }
 
-    // 2. Server-Sent Events (SSE) Stream
+    // 2. Server-Sent Events (SSE) Stream (Protected by operator token / session)
     if (url.pathname === '/api/stream') {
+      if (!checkAuth(req, url)) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'Unauthorized: valid operator token or session required' }));
+      }
+
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
@@ -113,11 +144,11 @@ export function startMonitorServer(options: MonitorServerOptions) {
       return;
     }
 
-    // 3. Emergency Kill Switch API (Protected by Master Secret)
+    // 3. Emergency Kill Switch API (Protected by operator token or master secret)
     if (url.pathname === '/api/kill' && req.method === 'POST') {
       if (!checkAuth(req, url)) {
         res.writeHead(401, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ error: 'Unauthorized: valid master secret required' }));
+        return res.end(JSON.stringify({ error: 'Unauthorized: valid operator token or master secret required' }));
       }
       const result = await killDaemon.executeKill();
       proxy.stateMachine.kill('Manual emergency kill button clicked');
@@ -127,11 +158,11 @@ export function startMonitorServer(options: MonitorServerOptions) {
       return res.end(JSON.stringify(result));
     }
 
-    // 4. Owner Resume API (Protected by Master Secret)
+    // 4. Owner Resume API (Protected by operator token or master secret)
     if (url.pathname === '/api/resume' && req.method === 'POST') {
       if (!checkAuth(req, url)) {
         res.writeHead(401, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ error: 'Unauthorized: valid master secret required' }));
+        return res.end(JSON.stringify({ error: 'Unauthorized: valid operator token or master secret required' }));
       }
       try {
         proxy.stateMachine.ownerResume();
@@ -144,8 +175,12 @@ export function startMonitorServer(options: MonitorServerOptions) {
       }
     }
 
-    // 5. Audit Log Export API
+    // 5. Audit Log Export API (Protected by operator token or master secret)
     if (url.pathname === '/api/audit/export' && req.method === 'GET') {
+      if (!checkAuth(req, url)) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'Unauthorized: operator authorization required' }));
+      }
       try {
         const data = await fs.readFile('warden_audit.jsonl', 'utf-8');
         res.writeHead(200, {
@@ -219,6 +254,6 @@ export function startMonitorServer(options: MonitorServerOptions) {
     res.end('Not Found');
   });
 
-  server.listen(port);
+  server.listen(port, host);
   return Object.assign(server, { mcpServer: defaultMcpServer });
 }

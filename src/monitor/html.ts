@@ -268,8 +268,9 @@ export const MONITOR_HTML = `<!DOCTYPE html>
 
     function getAuthHeaders() {
       const h = { 'Content-Type': 'application/json' };
-      if (window.__WARDEN_SECRET) {
-        h['Authorization'] = 'Bearer ' + window.__WARDEN_SECRET;
+      const token = window.__WARDEN_OPERATOR_TOKEN || window.__WARDEN_SECRET;
+      if (token) {
+        h['Authorization'] = 'Bearer ' + token;
       }
       return h;
     }

@@ -1,6 +1,9 @@
 package monitor
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,19 +22,25 @@ import (
 )
 
 type Server struct {
-	Proxy     *gateway.GatekeeperProxy
-	Logger    *audit.HashChainedAuditLogger
-	Job       *sandbox.JobObject
-	clientsMu sync.Mutex
-	clients   map[chan string]bool
+	Proxy         *gateway.GatekeeperProxy
+	Logger        *audit.HashChainedAuditLogger
+	Job           *sandbox.JobObject
+	OperatorToken string
+	clientsMu     sync.Mutex
+	clients       map[chan string]bool
 }
 
 func NewServer(p *gateway.GatekeeperProxy, l *audit.HashChainedAuditLogger, j *sandbox.JobObject) *Server {
+	b := make([]byte, 24)
+	_, _ = rand.Read(b)
+	operatorToken := hex.EncodeToString(b)
+
 	s := &Server{
-		Proxy:   p,
-		Logger:  l,
-		Job:     j,
-		clients: make(map[chan string]bool),
+		Proxy:         p,
+		Logger:        l,
+		Job:           j,
+		OperatorToken: operatorToken,
+		clients:       make(map[chan string]bool),
 	}
 
 	// Listen for proxy state changes and broadcast to SSE
@@ -77,9 +86,16 @@ func (s *Server) checkAuth(r *http.Request) bool {
 		token = strings.TrimSpace(token[7:])
 	}
 	if token == "" {
-		token = r.URL.Query().Get("token")
+		if cookie, err := r.Cookie("warden_operator"); err == nil {
+			token = cookie.Value
+		}
 	}
-	return token == s.Proxy.MasterSecret
+	if token == "" {
+		return false
+	}
+	matchOp := subtle.ConstantTimeCompare([]byte(token), []byte(s.OperatorToken)) == 1
+	matchMaster := subtle.ConstantTimeCompare([]byte(token), []byte(s.Proxy.MasterSecret)) == 1
+	return matchOp || matchMaster
 }
 
 func (s *Server) setCORS(w http.ResponseWriter, r *http.Request) {
@@ -90,6 +106,8 @@ func (s *Server) setCORS(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
 }
 
 func (s *Server) Broadcast(eventType string, data string) {
@@ -107,17 +125,27 @@ func (s *Server) Broadcast(eventType string, data string) {
 func (s *Server) Start(port int) error {
 	mux := http.NewServeMux()
 
-	// 1. Dashboard UI (Inject secret so browser session can authenticate control requests)
+	// 1. Dashboard UI (Inject ephemeral operator token, NEVER the root master secret)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" && r.URL.Path != "/monitor" {
 			http.NotFound(w, r)
 			return
 		}
+		s.setCORS(w, r)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store, max-age=0")
+		http.SetCookie(w, &http.Cookie{
+			Name:     "warden_operator",
+			Value:    s.OperatorToken,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+		})
+
 		injected := strings.Replace(
 			DashboardHTML,
 			"</head>",
-			fmt.Sprintf("<script>window.__WARDEN_SECRET = %q;</script></head>", s.Proxy.MasterSecret),
+			fmt.Sprintf("<script>window.__WARDEN_OPERATOR_TOKEN = %q; window.__WARDEN_SECRET = %q;</script></head>", s.OperatorToken, s.OperatorToken),
 			1,
 		)
 		_, _ = w.Write([]byte(injected))
@@ -126,6 +154,10 @@ func (s *Server) Start(port int) error {
 	// 2. Server-Sent Events (SSE) Stream
 	mux.HandleFunc("/api/stream", func(w http.ResponseWriter, r *http.Request) {
 		s.setCORS(w, r)
+		if !s.checkAuth(r) {
+			http.Error(w, `{"error":"Unauthorized: valid operator token or session required"}`, http.StatusUnauthorized)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
@@ -260,6 +292,10 @@ func (s *Server) Start(port int) error {
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		if !s.checkAuth(r) {
+			http.Error(w, `{"error":"Unauthorized: operator authorization required"}`, http.StatusUnauthorized)
+			return
+		}
 		data, err := os.ReadFile("warden_audit.jsonl")
 		if err != nil {
 			http.Error(w, `{"error":"Audit log not found"}`, http.StatusNotFound)
@@ -315,7 +351,15 @@ func (s *Server) Start(port int) error {
 	})
 
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	return http.ListenAndServe(addr, mux)
+	server := &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	return server.ListenAndServe()
 }
 
 const DashboardHTML = `<!DOCTYPE html>
@@ -588,8 +632,9 @@ const DashboardHTML = `<!DOCTYPE html>
 
     function getAuthHeaders() {
       const h = { 'Content-Type': 'application/json' };
-      if (window.__WARDEN_SECRET) {
-        h['Authorization'] = 'Bearer ' + window.__WARDEN_SECRET;
+      const token = window.__WARDEN_OPERATOR_TOKEN || window.__WARDEN_SECRET;
+      if (token) {
+        h['Authorization'] = 'Bearer ' + token;
       }
       return h;
     }

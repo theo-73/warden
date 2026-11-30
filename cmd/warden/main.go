@@ -94,6 +94,13 @@ func runStart() {
 	logger, _ := audit.NewAuditLogger("warden_audit.jsonl")
 	proxy := gateway.NewGatekeeperProxy(secret, 1000, 300)
 
+	if _, err := os.Stat("warden.config.json"); err == nil {
+		mgr := gateway.NewUpstreamManager(proxy)
+		if count, err := mgr.RegisterConfigFile("warden.config.json"); err == nil && count > 0 {
+			fmt.Fprintf(os.Stderr, "🔗 Loaded %d upstream tools from warden.config.json\n", count)
+		}
+	}
+
 	server := monitor.NewServer(proxy, logger, nil)
 
 	fmt.Printf("\n✅ Warden Gatekeeper running on http://127.0.0.1:%d\n", port)
@@ -109,6 +116,13 @@ func runServe() {
 	secret := getMasterSecret()
 	proxy := gateway.NewGatekeeperProxy(secret, 1000, 300)
 	leaseToken := os.Getenv("WARDEN_LEASE_TOKEN")
+
+	if _, err := os.Stat("warden.config.json"); err == nil {
+		mgr := gateway.NewUpstreamManager(proxy)
+		if count, err := mgr.RegisterConfigFile("warden.config.json"); err == nil && count > 0 {
+			fmt.Fprintf(os.Stderr, "🔗 Loaded %d upstream tools from warden.config.json\n", count)
+		}
+	}
 
 	fmt.Fprintln(os.Stderr, "🛡️  Starting Warden Native Go MCP Stdio Server (Governed by Capability Leases)...")
 	scanner := bufio.NewScanner(os.Stdin)

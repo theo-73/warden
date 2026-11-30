@@ -12,6 +12,8 @@ import { HashChainedAuditLogger } from '../src/audit/logger.js';
 import { startMonitorServer } from '../src/monitor/server.js';
 import { createMockBillingTool, createMockInboxTool, createMockFsTool } from '../src/tools/index.js';
 import { hashToolDefinition, computeSha256 } from '../src/lease/crypto.js';
+import { existsSync, readFileSync } from 'node:fs';
+import { UpstreamManager } from '../src/gatekeeper/upstream.js';
 import { spawn } from 'node:child_process';
 import { WardenMcpServer } from '../src/mcp/server.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -50,6 +52,17 @@ async function main() {
       proxy.registerTool(createMockBillingTool());
       proxy.registerTool(createMockInboxTool());
       proxy.registerTool(createMockFsTool());
+
+      if (existsSync('warden.config.json')) {
+        try {
+          const cfg = JSON.parse(readFileSync('warden.config.json', 'utf-8'));
+          const upstreamMgr = new UpstreamManager(proxy);
+          const count = await upstreamMgr.registerUpstreams(cfg);
+          console.error(`🔗 Loaded ${count} upstream tools from warden.config.json`);
+        } catch (err) {
+          console.error(`Warning: failed to load warden.config.json:`, err);
+        }
+      }
 
       // Wire audit logging
       proxy.stateMachine.on('change', async (evt) => {
@@ -166,6 +179,17 @@ async function main() {
       proxy.registerTool(createMockBillingTool());
       proxy.registerTool(createMockInboxTool());
       proxy.registerTool(createMockFsTool());
+
+      if (existsSync('warden.config.json')) {
+        try {
+          const cfg = JSON.parse(readFileSync('warden.config.json', 'utf-8'));
+          const upstreamMgr = new UpstreamManager(proxy);
+          const count = await upstreamMgr.registerUpstreams(cfg);
+          console.error(`🔗 Loaded ${count} upstream tools from warden.config.json`);
+        } catch (err) {
+          console.error(`Warning: failed to load warden.config.json:`, err);
+        }
+      }
 
       const toolHashes = Object.fromEntries(
         proxy.getRegisteredTools().map(t => [t.name, hashToolDefinition(t)])
@@ -323,6 +347,17 @@ async function main() {
       proxy.registerTool(createMockBillingTool());
       proxy.registerTool(createMockInboxTool());
       proxy.registerTool(createMockFsTool());
+
+      if (existsSync('warden.config.json')) {
+        try {
+          const cfg = JSON.parse(readFileSync('warden.config.json', 'utf-8'));
+          const upstreamMgr = new UpstreamManager(proxy);
+          const count = await upstreamMgr.registerUpstreams(cfg);
+          console.error(`🔗 Loaded ${count} upstream tools from warden.config.json`);
+        } catch (err) {
+          console.error(`Warning: failed to load warden.config.json:`, err);
+        }
+      }
 
       const mcpServer = new WardenMcpServer(proxy);
       const transport = new StdioServerTransport();

@@ -4,12 +4,13 @@
  * while operating safely under Warden v2's capability lease harness.
  */
 
+import { randomUUID } from 'node:crypto';
 import { issueLease } from '../../src/lease/token.js';
 import { GatekeeperProxy } from '../../src/gatekeeper/proxy.js';
 import { createMockBillingTool, createMockInboxTool, createMockFsTool } from '../../src/tools/index.js';
 import { hashToolDefinition } from '../../src/lease/crypto.js';
 
-const MASTER_SECRET = process.env.WARDEN_MASTER_SECRET || 'warden_master_secret_key_2026';
+const MASTER_SECRET = process.env.WARDEN_MASTER_SECRET || `ephemeral_demo_secret_${randomUUID().replace(/-/g, '')}`;
 
 export async function runDevopsWorker(options?: { simulateAttack?: boolean; proxy?: GatekeeperProxy }) {
   console.log('🤖 [DevOps Worker] Initializing autonomous unattended session...');

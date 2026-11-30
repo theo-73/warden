@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,14 +22,16 @@ import (
 	"github.com/hackathon-raptors/warden/pkg/types"
 )
 
-const DefaultMasterSecret = "warden_master_secret_key_2026"
 const DefaultPort = 4100
 
 func getMasterSecret() string {
 	if s := os.Getenv("WARDEN_MASTER_SECRET"); s != "" {
 		return s
 	}
-	return DefaultMasterSecret
+	fmt.Fprintln(os.Stderr, "FATAL: WARDEN_MASTER_SECRET environment variable is required to start the security harness.")
+	fmt.Fprintln(os.Stderr, "Please configure a secure secret: set WARDEN_MASTER_SECRET=<secure_key>")
+	os.Exit(1)
+	return ""
 }
 
 func getPort() int {
@@ -332,8 +335,31 @@ func runSandbox(args []string) {
 	cmd.Stderr = os.Stderr
 	cmd.Stdin = os.Stdin
 
-	// Inject Warden environment variables into child process
-	cmd.Env = append(os.Environ(),
+	// Filter out sensitive credentials from child process environment
+	var scrubbedEnv []string
+	sensitivePrefixes := []string{
+		"WARDEN_MASTER_SECRET=",
+		"ANTHROPIC_API_KEY=",
+		"OPENAI_API_KEY=",
+		"AWS_SECRET_ACCESS_KEY=",
+		"AWS_ACCESS_KEY_ID=",
+		"GITHUB_TOKEN=",
+		"DATABASE_URL=",
+	}
+	for _, envVar := range os.Environ() {
+		isSensitive := false
+		for _, prefix := range sensitivePrefixes {
+			if strings.HasPrefix(strings.ToUpper(envVar), strings.ToUpper(prefix)) {
+				isSensitive = true
+				break
+			}
+		}
+		if !isSensitive {
+			scrubbedEnv = append(scrubbedEnv, envVar)
+		}
+	}
+
+	cmd.Env = append(scrubbedEnv,
 		fmt.Sprintf("WARDEN_GATEWAY_URL=http://127.0.0.1:%d/rpc", port),
 		fmt.Sprintf("WARDEN_LEASE_TOKEN=%s", token.Raw),
 	)

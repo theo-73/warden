@@ -16,7 +16,16 @@ import { spawn } from 'node:child_process';
 import { WardenMcpServer } from '../src/mcp/server.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 
-const MASTER_SECRET = process.env.WARDEN_MASTER_SECRET || 'warden_master_secret_key_2026';
+function requireMasterSecret(): string {
+  const s = process.env.WARDEN_MASTER_SECRET;
+  if (!s) {
+    console.error('❌ FATAL: WARDEN_MASTER_SECRET environment variable is required to start the security harness.');
+    console.error('Please configure a secure secret: export WARDEN_MASTER_SECRET="your_secure_random_key"');
+    process.exit(1);
+  }
+  return s;
+}
+
 const PORT = Number(process.env.PORT || 4100);
 
 async function main() {
@@ -26,12 +35,13 @@ async function main() {
   switch (command) {
     case 'start': {
       console.log('🛡️  Starting Warden v2 Safety Harness & Monitor...');
+      const masterSecret = requireMasterSecret();
       const logger = new HashChainedAuditLogger('warden_audit.jsonl');
       await logger.init();
 
       const killDaemon = new KillDaemon();
       const proxy = new GatekeeperProxy({
-        masterSecret: MASTER_SECRET,
+        masterSecret,
         initialBudgetLimitCents: 1000,
         repetitionThreshold: 3
       });
@@ -90,7 +100,8 @@ async function main() {
         mock_fs: hashToolDefinition(fs.capability)
       };
 
-      const token = issueLease(MASTER_SECRET, {
+      const masterSecret = requireMasterSecret();
+      const token = issueLease(masterSecret, {
         allowed_tools: tools,
         budget_cents: budget,
         ttl_seconds: ttl,
@@ -120,12 +131,13 @@ async function main() {
       }
 
       console.log('🛡️  Starting Warden v2 Sandbox & Gatekeeper Proxy...');
+      const masterSecret = requireMasterSecret();
       const logger = new HashChainedAuditLogger('warden_audit.jsonl');
       await logger.init();
 
       const killDaemon = new KillDaemon();
       const proxy = new GatekeeperProxy({
-        masterSecret: MASTER_SECRET,
+        masterSecret,
         initialBudgetLimitCents: 1000,
         repetitionThreshold: 3
       });
@@ -138,7 +150,7 @@ async function main() {
         proxy.getRegisteredTools().map(t => [t.name, hashToolDefinition(t)])
       );
 
-      const token = issueLease(MASTER_SECRET, {
+      const token = issueLease(masterSecret, {
         allowed_tools: ['mock_billing', 'mock_inbox', 'mock_fs'],
         budget_cents: 500,
         ttl_seconds: 600,
@@ -167,11 +179,27 @@ async function main() {
       console.log(`🛑 Emergency Kill: http://127.0.0.1:${PORT}/api/kill (or press Ctrl+C)\n`);
       console.log(`🚀 Starting agent process: ${cmdArgs.join(' ')}`);
 
+      // Security: Scrub sensitive credentials from child environment
+      const scrubbedEnv = { ...process.env };
+      const sensitiveKeys = [
+        'WARDEN_MASTER_SECRET',
+        'ANTHROPIC_API_KEY',
+        'OPENAI_API_KEY',
+        'AWS_SECRET_ACCESS_KEY',
+        'AWS_ACCESS_KEY_ID',
+        'GITHUB_TOKEN',
+        'DATABASE_URL'
+      ];
+      for (const k of sensitiveKeys) {
+        delete scrubbedEnv[k];
+      }
+
       const child = spawn(cmdArgs[0], cmdArgs.slice(1), {
         stdio: 'inherit',
         shell: process.platform === 'win32',
+        detached: process.platform !== 'win32',
         env: {
-          ...process.env,
+          ...scrubbedEnv,
           WARDEN_GATEWAY_URL: `http://127.0.0.1:${PORT}/rpc`,
           WARDEN_LEASE_TOKEN: token.raw
         }
@@ -201,12 +229,35 @@ async function main() {
     case 'kill': {
       console.log('🚨 Dispatching Out-of-Process Kill Switch...');
       const targetPid = args[1] ? Number(args[1]) : undefined;
+
+      // 1. If an active gateway is running, signal it via /api/kill
+      let gatewayNotified = false;
+      try {
+        const killUrl = `http://127.0.0.1:${PORT}/api/kill`;
+        const secret = process.env.WARDEN_MASTER_SECRET || '';
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (secret) {
+          headers['Authorization'] = `Bearer ${secret}`;
+        }
+        const resp = await fetch(killUrl, {
+          method: 'POST',
+          headers,
+          signal: AbortSignal.timeout(500)
+        });
+        if (resp.ok) {
+          gatewayNotified = true;
+          const data = await resp.json() as Record<string, unknown>;
+          console.log(`📡 Notified running Warden Gateway:`, data);
+        }
+      } catch {}
+
+      // 2. Also execute direct process-tree kill daemon
       const killDaemon = new KillDaemon();
       const res = await killDaemon.executeKill(targetPid);
       console.log(`✅ Kill Switch Executed.`);
       console.log(`Status:        ${res.status}`);
       console.log(`Kill Latency:  ${res.latency_ms} ms (Verified <50ms)`);
-      console.log(`Killed PIDs:   ${res.terminated_pids.join(', ') || 'None active'}`);
+      console.log(`Killed PIDs:   ${res.terminated_pids.join(', ') || (gatewayNotified ? 'Terminated via Gateway' : 'None active')}`);
       break;
     }
 
@@ -241,8 +292,9 @@ async function main() {
     case 'serve':
     case 'mcp': {
       console.error('🛡️  Starting Warden MCP Stdio Server (Governed by Capability Leases)...');
+      const masterSecret = requireMasterSecret();
       const proxy = new GatekeeperProxy({
-        masterSecret: MASTER_SECRET,
+        masterSecret,
         initialBudgetLimitCents: 1000,
         repetitionThreshold: 3
       });

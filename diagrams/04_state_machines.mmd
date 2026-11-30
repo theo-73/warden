@@ -1,0 +1,27 @@
+stateDiagram-v2
+    direction LR
+    [*] --> CREATED
+    CREATED --> VALIDATING
+    VALIDATING --> CONTEXT_READY: config and scope valid
+    VALIDATING --> FAILED: invalid config/input
+    CONTEXT_READY --> INVESTIGATING: lease issued and tools loaded
+    CONTEXT_READY --> FAILED: connector/policy setup failure
+    INVESTIGATING --> VERIFYING: candidate report ready
+    INVESTIGATING --> INCONCLUSIVE: insufficient evidence / limits exhausted
+    INVESTIGATING --> FAILED: unrecoverable model/connector/audit error
+    INVESTIGATING --> CANCELLED: operator/system cancellation
+    VERIFYING --> REPORTING: verification passes
+    VERIFYING --> INCONCLUSIVE: claim/evidence checks fail
+    VERIFYING --> FAILED: verifier failure
+    REPORTING --> COMPLETED: artifacts and audit finalized
+    REPORTING --> FAILED: artifact/audit finalization failure
+    COMPLETED --> [*]
+    INCONCLUSIVE --> [*]
+    FAILED --> [*]
+    CANCELLED --> [*]
+
+    note right of INVESTIGATING
+      Model may propose tool calls.
+      Go policy core controls all authority.
+      No production mutation in this profile.
+    end note

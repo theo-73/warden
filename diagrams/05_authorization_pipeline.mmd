@@ -1,0 +1,31 @@
+flowchart TD
+    A[Incoming JSON-RPC tool call] --> B[Request size and envelope validation]
+    B --> C[Authenticate local caller and run identity]
+    C --> D[Verify session is ACTIVE]
+    D --> E[Verify lease signature, version, expiry, subject and run binding]
+    E --> F[Exact tool ID lookup in reviewed registry]
+    F --> G[Check lease allowlist and schema digest]
+    G --> H[Validate JSON Schema and semantic arguments]
+    H --> I[Validate environment, tenant, service and time scope]
+    I --> J[Check tool risk metadata and read-only profile]
+    J --> K[Reserve worst-case resource/cost budget]
+    K --> L[Acquire concurrency and rate-limit slot]
+    L --> M[Execute with deadline, cancellation and output caps]
+    M --> N[Normalize, redact and create evidence records]
+    N --> O[Settle usage and append critical audit event]
+    O --> P[Return bounded normalized result]
+
+    B -.-> X[DENY: malformed or oversized]
+    C -.-> X
+    D -.-> X
+    E -.-> X
+    F -.-> X
+    G -.-> X
+    H -.-> X
+    I -.-> X
+    J -.-> X
+    K -.-> X
+    L -.-> X
+
+    N -.-> Y[LOCK: redaction/evidence/audit integrity failure]
+    O -.-> Y

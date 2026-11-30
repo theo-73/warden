@@ -1,4 +1,22 @@
-# AGENT SPECIFICATION: DevOps Triage Worker
+# AGENT SPECIFICATION
+
+## Primary Agent (v2): Read-Only On-Call Incident Investigator (`agent/src/`)
+* **Profile:** `readonly-incident` (`configs/policies/readonly-incident.yaml`)
+* **Model SDK:** `@google/genai` (manual function calling; zero auto-execution)
+* **Process Isolation:** Spawned by Go `warden run investigate` inside a Win32 Job Object / OS process group with stripped environment (only `WARDEN_GATEWAY_URL`, `WARDEN_RUN_ID`, `WARDEN_SESSION_AUTH`, `WARDEN_LEASE_TOKEN`, `WARDEN_MODEL_ID`, `GEMINI_API_KEY`). Telemetry endpoints and secrets never enter agent memory.
+* **Approved Read-Only Tools (`configs/tools.yaml`):**
+  * `get_service_metrics` (`prometheus`)
+  * `find_traces` (`jaeger`)
+  * `get_trace_details` (`jaeger`; requires `trace_id` previously discovered in run ledger)
+  * `search_logs` (`opensearch`; PII & secret redacted at Go gateway)
+  * `get_feature_flag_state` (`flagd`)
+  * `get_service_topology` (`topology`)
+  * `get_signal_coverage` (`internal`)
+  * `submit_final_report` (`model synthesis`)
+
+---
+
+## Legacy v1 Demo Worker: DevOps Triage Worker (`examples/worker/`)
 **Track:** Developer Workflow  
 **Runtime:** Autonomous / Unattended  
 **Harness:** Governed by Warden  

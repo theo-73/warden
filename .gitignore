@@ -4,6 +4,10 @@ dist/
 .env
 warden_audit.db
 warden_audit.jsonl
+.warden_pids.json
 coverage/
 *.exe
 warden.exe
+runs/
+reports/
+IMPLEMENTATION_STATUS.md

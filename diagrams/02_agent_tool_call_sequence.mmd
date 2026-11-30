@@ -1,0 +1,63 @@
+sequenceDiagram
+    autonumber
+    actor User as On-call Engineer
+    participant CLI as Warden CLI
+    participant Go as Go Policy Core
+    participant Agent as Agent Orchestrator
+    participant Model as Model API
+    participant Conn as Read-only Connector
+    participant Ev as Evidence + Verifier
+    participant Audit as Audit Writer
+
+    User->>CLI: run investigate(alert, window, readonly profile)
+    CLI->>Go: Create run and load reviewed config
+    Go->>Audit: RUN_CREATED + config/policy digests
+    Go->>Go: Validate scope, create session and signed lease
+    Go-->>CLI: run_id, local endpoint, scoped lease token
+    CLI->>Agent: Start with minimal environment
+    Agent->>Go: tools/list for this run
+    Go-->>Agent: Allowed tools + schemas + limits
+    Agent->>Model: Incident packet + current evidence + function declarations
+    Model-->>Agent: Function-call proposal (e.g. get_service_metrics)
+    Agent->>Agent: Validate JSON syntax and local DTO shape
+    Agent->>Go: tools/call(run_id, lease, tool_id, arguments)
+    Go->>Go: Authenticate, verify lease/schema/scope/risk/budgets
+    Go->>Audit: TOOL_AUTHORIZED + request digest
+    Go->>Conn: Execute bounded read-only query with deadline
+    Conn-->>Go: Result + source metadata + completeness status
+    Go->>Ev: Normalize, redact, assign evidence IDs
+    Ev-->>Go: Evidence records and IDs
+    Go->>Audit: TOOL_RESULT + evidence IDs + result digest
+    Go-->>Agent: Bounded normalized tool result
+    Agent->>Agent: Update hypotheses and next discriminating question
+    Agent->>Model: Function response + updated investigation state
+    Model-->>Agent: Another function call OR final report proposal
+
+    alt Another function call
+        Agent->>Go: Next tools/call proposal
+        Go->>Go: Re-authorize and enforce limits again
+        Go->>Conn: Run next bounded query
+        Conn-->>Go: Result
+        Go->>Ev: Normalize, redact and create IDs
+        Ev-->>Go: New evidence IDs
+        Go-->>Agent: Result + evidence references
+        Agent->>Model: Continue conversation
+    else Final report proposal
+        Agent->>Go: Submit structured report proposal
+        Go->>Ev: Verify evidence IDs, scope, time, units and contradictions
+        Ev-->>Go: Verification result
+        Go->>Audit: REPORT_VERIFIED + final status
+        Go-->>Agent: Accepted report status and warnings
+        Agent-->>CLI: Final status + report location
+        CLI-->>User: Report and run bundle
+    end
+
+    opt Cancel or hard limit
+        User->>CLI: Cancel run
+        CLI->>Go: Cancel(run_id)
+        Go->>Audit: KILL_REQUESTED / CANCEL_REQUESTED
+        Go->>Agent: Stop new turns and cancel request
+        Go->>Conn: Cancel in-flight reads
+        Go->>Go: Terminate supervised process and verify exit
+        Go->>Audit: TERMINATION_CONFIRMED or UNCONFIRMED
+    end

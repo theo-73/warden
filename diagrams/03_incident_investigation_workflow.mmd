@@ -1,0 +1,35 @@
+flowchart TD
+    A([Start]) --> B[Validate alert, service, environment and time window]
+    B --> C{Policy/config/connectors valid?}
+    C -- No --> F[FAILED: explain setup or policy blocker]
+    C -- Yes --> D[Create run, session lease and allowed tool catalogue]
+    D --> E[Send incident packet and allowed tools to model]
+    E --> G[Model selects next read-only query]
+    G --> H[Go gateway validates lease, schema, args, scope and budgets]
+    H --> I{Authorized?}
+    I -- No --> J[Return denial and audit reason]
+    J --> K{Can another safe query resolve it?}
+    K -- Yes --> E
+    K -- No --> N[INCONCLUSIVE or FAILED according to reason]
+    I -- Yes --> L[Execute bounded connector query]
+    L --> M[Normalize, redact, record provenance and assign evidence IDs]
+    M --> O[Update evidence ledger and hypothesis state]
+    O --> P{Sufficient evidence and no unresolved critical contradiction?}
+    P -- No --> Q{Useful safe query remains and limits allow?}
+    Q -- Yes --> E
+    Q -- No --> N
+    P -- Yes --> R[Model proposes structured report with citations]
+    R --> S[Deterministic verifier checks claims and evidence]
+    S --> T{Verification passes?}
+    T -- Yes --> U[SUPPORTED_DIAGNOSIS]
+    T -- No --> V[Downgrade to INCONCLUSIVE; show failed checks]
+    U --> W[Write report, run bundle and audit checkpoint]
+    V --> W
+    W --> X([Close run and revoke/expire lease])
+    F --> X
+    N --> W
+
+    Z[Read-only policy: no shell, arbitrary HTTP, query DSL or production writes] -.-> H
+    Z -.-> L
+    Y[Hard limits: turns, calls, wall time, tokens, cost, concurrency and result bytes] -.-> Q
+    Y -.-> H

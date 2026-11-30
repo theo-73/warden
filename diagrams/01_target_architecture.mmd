@@ -1,0 +1,79 @@
+flowchart TB
+    U[On-call engineer] --> CLI[Warden CLI / run launcher]
+    CLI --> CORE
+
+    subgraph CORE[Go Warden authority - trusted control plane]
+      SESSION[Session lifecycle and run identity]
+      LEASE[Signed capability lease]
+      REG[Reviewed tool registry and schema digests]
+      AUTH[Policy gateway and semantic validation]
+      LIMITS[Budgets, breakers, rate and concurrency limits]
+      EXEC[Bounded connector executor]
+      EVIDENCE[Redaction, normalization and evidence ledger]
+      VERIFY[Deterministic claim/evidence verifier]
+      AUDIT[Append-only audit writer and checkpoints]
+      SUP[Process supervisor and verified kill]
+      MON[Local monitor API / UI]
+      SESSION --> LEASE --> AUTH
+      REG --> AUTH
+      AUTH --> LIMITS --> EXEC --> EVIDENCE
+      EVIDENCE --> VERIFY
+      SESSION --> AUDIT
+      AUTH --> AUDIT
+      EXEC --> AUDIT
+      VERIFY --> AUDIT
+      SUP --> SESSION
+      MON --> SESSION
+      MON --> AUDIT
+    end
+
+    subgraph AGENT[Unprivileged model agent process]
+      ORCH[Bounded investigation orchestrator]
+      MODEL[Model adapter - manual function calling]
+      HYP[Typed hypothesis ledger]
+      REPORT[Structured report proposal]
+      ORCH <--> MODEL
+      ORCH <--> HYP
+      HYP --> REPORT
+    end
+
+    CORE <-->|Authenticated local IPC; lease-bound calls only| ORCH
+    REPORT --> VERIFY
+
+    subgraph BACKENDS[External read-only telemetry sources]
+      PROM[Prometheus metrics]
+      JAEGER[Jaeger traces]
+      OS[OpenSearch logs]
+      FLAG[Feature-flag state]
+      CHANGE[Deployment/change history]
+    end
+    EXEC --> PROM
+    EXEC --> JAEGER
+    EXEC --> OS
+    EXEC --> FLAG
+    EXEC --> CHANGE
+
+    subgraph ARTIFACTS[Per-run artifacts]
+      MAN[manifest and policy snapshot]
+      EVENTS[model/tool events]
+      EVD[evidence records]
+      HYPLOG[hypothesis history]
+      RPT[verified report]
+      CHAIN[audit chain and checkpoint]
+    end
+    AUDIT --> CHAIN
+    VERIFY --> RPT
+    SESSION --> MAN
+    ORCH --> EVENTS
+    EXEC --> EVENTS
+    EVIDENCE --> EVD
+    HYP --> HYPLOG
+
+    classDef trusted fill:#dcefe4,stroke:#24734a,color:#103a27
+    classDef agent fill:#e5e2fa,stroke:#6153ad,color:#22195f
+    classDef backend fill:#e1edf8,stroke:#3d6f9d,color:#142d45
+    classDef artifact fill:#fff0d9,stroke:#aa7628,color:#53390c
+    class CORE,SESSION,LEASE,REG,AUTH,LIMITS,EXEC,EVIDENCE,VERIFY,AUDIT,SUP,MON trusted
+    class AGENT,ORCH,MODEL,HYP,REPORT agent
+    class BACKENDS,PROM,JAEGER,OS,FLAG,CHANGE backend
+    class ARTIFACTS,MAN,EVENTS,EVD,HYPLOG,RPT,CHAIN artifact

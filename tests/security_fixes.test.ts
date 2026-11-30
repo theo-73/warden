@@ -38,11 +38,19 @@ test('Security Fixes & Edge Case Validations', async (t) => {
     await logger.init();
 
     // First write succeeds
-    const e1 = await logger.logEvent('STATE_TRANSITION', 'lease-1', { state: 'ACTIVE' });
+    const e1 = await logger.logEvent('STATE_TRANSITION', 'lease-1', {
+      decision: 'ALLOWED',
+      state_from: 'ACTIVE',
+      state_to: 'ACTIVE'
+    });
     assert.equal(e1.sequence_id, 1);
 
     // Second write succeeds
-    const e2 = await logger.logEvent('STATE_TRANSITION', 'lease-1', { state: 'STALE' });
+    const e2 = await logger.logEvent('STATE_TRANSITION', 'lease-1', {
+      decision: 'ALLOWED',
+      state_from: 'ACTIVE',
+      state_to: 'STALE'
+    });
     assert.equal(e2.sequence_id, 2);
 
     // Clean up
@@ -93,7 +101,7 @@ test('Security Fixes & Edge Case Validations', async (t) => {
     });
 
     const parsed = deserializeToken(validToken.raw);
-    assert.equal(parsed.payload.budget_cents, undefined); // budget_cents is spend_limit_cents
+    assert.equal((parsed.payload as unknown as Record<string, unknown>).budget_cents, undefined); // budget_cents is spend_limit_cents
     assert.equal(parsed.payload.spend_limit_cents, 500);
 
     // Tampering with structure wire format

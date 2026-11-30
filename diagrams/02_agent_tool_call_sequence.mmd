@@ -15,12 +15,12 @@ sequenceDiagram
     Go->>Go: Validate scope, create session and signed lease
     Go-->>CLI: run_id, local endpoint, scoped lease token
     CLI->>Agent: Start with minimal environment
-    Agent->>Go: tools/list for this run
+    Agent->>Go: GET /v1/tools (Authorization + X-Warden-Run-ID + X-Warden-Lease)
     Go-->>Agent: Allowed tools + schemas + limits
     Agent->>Model: Incident packet + current evidence + function declarations
     Model-->>Agent: Function-call proposal (e.g. get_service_metrics)
     Agent->>Agent: Validate JSON syntax and local DTO shape
-    Agent->>Go: tools/call(run_id, lease, tool_id, arguments)
+    Agent->>Go: POST /v1/tools/call (run_id, lease, tool_name, arguments)
     Go->>Go: Authenticate, verify lease/schema/scope/risk/budgets
     Go->>Audit: TOOL_AUTHORIZED + request digest
     Go->>Conn: Execute bounded read-only query with deadline
@@ -43,7 +43,7 @@ sequenceDiagram
         Go-->>Agent: Result + evidence references
         Agent->>Model: Continue conversation
     else Final report proposal
-        Agent->>Go: Submit structured report proposal
+        Agent->>Go: POST /v1/report (structured report proposal)
         Go->>Ev: Verify evidence IDs, scope, time, units and contradictions
         Ev-->>Go: Verification result
         Go->>Audit: REPORT_VERIFIED + final status
@@ -54,7 +54,7 @@ sequenceDiagram
 
     opt Cancel or hard limit
         User->>CLI: Cancel run
-        CLI->>Go: Cancel(run_id)
+        CLI->>Go: POST /v1/cancel or Job Object kill (run_id)
         Go->>Audit: KILL_REQUESTED / CANCEL_REQUESTED
         Go->>Agent: Stop new turns and cancel request
         Go->>Conn: Cancel in-flight reads

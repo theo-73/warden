@@ -37,21 +37,22 @@ flowchart TB
       HYP --> REPORT
     end
 
-    CORE <-->|Authenticated local IPC; lease-bound calls only| ORCH
+    CORE <-->|Authenticated local HTTP 127.0.0.1; lease-bound calls only| ORCH
     REPORT --> VERIFY
 
-    subgraph BACKENDS[External read-only telemetry sources]
+    subgraph BACKENDS[External & local read-only telemetry sources]
       PROM[Prometheus metrics]
       JAEGER[Jaeger traces]
       OS[OpenSearch logs]
       FLAG[Feature-flag state]
-      CHANGE[Deployment/change history]
+      TOPO[Static service topology fixture]
+      CHANGE[Change history adapter - disabled by default]
     end
     EXEC --> PROM
     EXEC --> JAEGER
     EXEC --> OS
     EXEC --> FLAG
-    EXEC --> CHANGE
+    EXEC --> TOPO
 
     subgraph ARTIFACTS[Per-run artifacts]
       MAN[manifest and policy snapshot]

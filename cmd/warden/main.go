@@ -422,7 +422,13 @@ func runSandbox(args []string) {
 			fmt.Fprintf(os.Stderr, "FATAL: Failed to assign worker process to Win32 Kernel Job Object: %v. Terminating agent (fail-closed).\n", err)
 			return
 		}
+		if err := job.ResumeProcess(cmd); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: failed to resume suspended process: %v\n", err)
+		}
 		fmt.Printf("🔒 Worker (PID %d) bound to Win32 Kernel Job Object!\n", cmd.Process.Pid)
+	} else {
+		jobObj := &sandbox.JobObject{}
+		_ = jobObj.ResumeProcess(cmd)
 	}
 
 	// Trap SIGINT / SIGTERM for instant atomic kill

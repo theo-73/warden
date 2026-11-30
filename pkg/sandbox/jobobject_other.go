@@ -25,6 +25,10 @@ func (j *JobObject) AssignProcess(cmd *exec.Cmd) error {
 	return nil
 }
 
+func (j *JobObject) ResumeProcess(cmd *exec.Cmd) error {
+	return nil
+}
+
 func (j *JobObject) Terminate() (time.Duration, error) {
 	t0 := time.Now()
 	var err error

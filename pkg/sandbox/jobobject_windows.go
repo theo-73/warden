@@ -5,10 +5,16 @@ package sandbox
 import (
 	"fmt"
 	"os/exec"
+	"syscall"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+)
+
+var (
+	ntdll        = windows.NewLazySystemDLL("ntdll.dll")
+	procNtResume = ntdll.NewProc("NtResumeProcess")
 )
 
 type JobObject struct {
@@ -47,7 +53,7 @@ func (j *JobObject) AssignProcess(cmd *exec.Cmd) error {
 	}
 
 	hProcess, err := windows.OpenProcess(
-		windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE,
+		windows.PROCESS_ALL_ACCESS,
 		false,
 		uint32(cmd.Process.Pid),
 	)
@@ -63,6 +69,28 @@ func (j *JobObject) AssignProcess(cmd *exec.Cmd) error {
 	return nil
 }
 
+// ResumeProcess resumes a process that was spawned with CREATE_SUSPENDED
+func (j *JobObject) ResumeProcess(cmd *exec.Cmd) error {
+	if cmd.Process == nil {
+		return fmt.Errorf("process has not started yet")
+	}
+	hProcess, err := windows.OpenProcess(
+		windows.PROCESS_ALL_ACCESS,
+		false,
+		uint32(cmd.Process.Pid),
+	)
+	if err != nil {
+		return fmt.Errorf("failed to open process handle for resume: %w", err)
+	}
+	defer windows.CloseHandle(hProcess)
+
+	r, _, _ := procNtResume.Call(uintptr(hProcess))
+	if r != 0 {
+		return fmt.Errorf("NtResumeProcess failed with status: 0x%x", r)
+	}
+	return nil
+}
+
 func (j *JobObject) Terminate() (time.Duration, error) {
 	t0 := time.Now()
 	err := windows.TerminateJobObject(j.handle, 1)
@@ -72,5 +100,7 @@ func (j *JobObject) Terminate() (time.Duration, error) {
 }
 
 func PrepareProcess(cmd *exec.Cmd) {
-	// On Windows, Job Object containment is bound via AssignProcess post-start
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: windows.CREATE_SUSPENDED,
+	}
 }

@@ -113,18 +113,5 @@ func TerminateAllTrackedWorkers() (int, time.Duration) {
 }
 
 func isProcessAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	p, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	if runtime.GOOS == "windows" {
-		// On Windows FindProcess always succeeds, checking via signal 0 is not supported
-		return true
-	}
-	// On Unix, sending signal 0 checks for process existence
-	err = p.Signal(os.Signal(nil))
-	return err == nil
+	return isOSProcessAlive(pid)
 }

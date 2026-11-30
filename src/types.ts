@@ -25,6 +25,7 @@ export interface ToolCapability {
   mutates_state: boolean;     // e.g., send_email, charge_card, delete_file
   description?: string;
   schema_hash?: string;       // SHA-256 of tool definition
+  input_schema?: unknown;     // JSON schema of tool arguments
 }
 
 export interface LeaseTokenPayload {

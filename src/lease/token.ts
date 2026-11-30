@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { computeHmac, computeSha256, canonicalizeJson } from './crypto.js';
 import type { Caveat, LeaseToken, LeaseTokenPayload } from '../types.js';
 
@@ -182,8 +182,10 @@ export function verifyLease(
       rollingHmac = computeHmac(rollingHmac, canonicalizeJson(caveat));
     }
 
-    // Compare with token HMAC chain
-    if (rollingHmac !== token.hmac_chain) {
+    // Compare with token HMAC chain using constant-time comparison
+    const bufA = Buffer.from(rollingHmac, 'utf-8');
+    const bufB = Buffer.from(token.hmac_chain, 'utf-8');
+    if (bufA.length !== bufB.length || !timingSafeEqual(bufA, bufB)) {
       return { valid: false, reason: 'HMAC caveat chain verification failed (tampering detected).' };
     }
 
@@ -219,6 +221,9 @@ export function deserializeToken(raw: string): LeaseToken {
     throw new Error('Invalid wire format for LeaseToken');
   }
   const payload = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf-8')) as LeaseTokenPayload;
+  if (!payload.lease_id || payload.ttl_seconds <= 0 || payload.spend_limit_cents < 0 || payload.created_at <= 0) {
+    throw new Error('Invalid lease token: payload parameters out of bounds');
+  }
   const hmac_chain = Buffer.from(parts[1], 'base64url').toString('utf-8');
 
   return {

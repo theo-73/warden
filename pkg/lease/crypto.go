@@ -28,6 +28,9 @@ func HashToolDefinition(tool types.ToolCapability) string {
 		"touches_sensitive": tool.TouchesSensitive,
 		"mutates_state":     tool.MutatesState,
 	}
+	if tool.InputSchema != nil {
+		canonical["input_schema"] = tool.InputSchema
+	}
 	bytes, _ := json.Marshal(canonical)
 	return ComputeSHA256(bytes)
 }

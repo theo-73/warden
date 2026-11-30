@@ -26,12 +26,13 @@ type Caveat struct {
 }
 
 type ToolCapability struct {
-	Name             string `json:"name"`
-	Description      string `json:"description"`
-	ReadsUntrusted   bool   `json:"reads_untrusted"`
-	TouchesSensitive bool   `json:"touches_sensitive"`
-	MutatesState     bool   `json:"mutates_state"`
-	SchemaHash       string `json:"schema_hash,omitempty"`
+	Name             string      `json:"name"`
+	Description      string      `json:"description"`
+	ReadsUntrusted   bool        `json:"reads_untrusted"`
+	TouchesSensitive bool        `json:"touches_sensitive"`
+	MutatesState     bool        `json:"mutates_state"`
+	SchemaHash       string      `json:"schema_hash,omitempty"`
+	InputSchema      interface{} `json:"input_schema,omitempty"`
 }
 
 type LeaseTokenPayload struct {

@@ -46,12 +46,15 @@ export function computeHmac(key: string | Buffer, data: string): string {
  * Pinned at grant time to prevent tool description poisoning/drift
  */
 export function hashToolDefinition(tool: ToolCapability): string {
-  const canonical = {
+  const canonical: Record<string, unknown> = {
     name: tool.name,
     description: tool.description || '',
     reads_untrusted: !!tool.reads_untrusted,
     touches_sensitive: !!tool.touches_sensitive,
     mutates_state: !!tool.mutates_state
   };
+  if (tool.input_schema !== undefined && tool.input_schema !== null) {
+    canonical.input_schema = tool.input_schema;
+  }
   return computeSha256(canonical);
 }

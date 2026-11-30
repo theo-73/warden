@@ -1,6 +1,7 @@
 package lease
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -254,7 +255,7 @@ func VerifyLease(token *types.LeaseToken, masterSecret string) (bool, string, *t
 		rollingHMAC = ComputeHMAC([]byte(rollingHMAC), cBytes)
 	}
 
-	if rollingHMAC != token.HMACChain {
+	if !hmac.Equal([]byte(rollingHMAC), []byte(token.HMACChain)) {
 		return false, "HMAC caveat chain verification failed (tampering detected)", nil
 	}
 
@@ -287,6 +288,10 @@ func DeserializeToken(raw string) (*types.LeaseToken, error) {
 	var payload types.LeaseTokenPayload
 	if err := json.Unmarshal(pBytes, &payload); err != nil {
 		return nil, err
+	}
+
+	if payload.LeaseID == "" || payload.TTLSeconds <= 0 || payload.SpendLimitCents < 0 || payload.CreatedAt <= 0 {
+		return nil, fmt.Errorf("invalid lease payload: parameters out of bounds")
 	}
 
 	hBytes, err := base64.RawURLEncoding.DecodeString(parts[1])

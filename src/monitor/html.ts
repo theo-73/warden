@@ -3,29 +3,42 @@ export const MONITOR_HTML = `<!DOCTYPE html>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Warden v2 - Live Agent Monitor</title>
+  <title>Warden - Live Agent Monitor</title>
   <style>
     :root {
-      --bg: #090a0f;
-      --card: #12141c;
-      --card-border: #1e2230;
-      --card-hover: #181b26;
-      --text: #e6edf3;
-      --text-muted: #8b949e;
+      --bg: #090b10;
+      --card: #0f121a;
+      --card-border: #1a1e2d;
+      --card-hover: #141824;
+      --terminal-bg: #07080c;
+      --terminal-border: #141722;
+      --text: #f0f4f8;
+      --text-muted: #8c96a8;
+      --text-dim: #545d70;
       --accent: #38bdf8;
-      --green: #22c55e;
+      --accent-subtle: rgba(56, 189, 248, 0.12);
+      --green: #10b981;
+      --green-subtle: rgba(16, 185, 129, 0.12);
       --amber: #f59e0b;
-      --crimson: #ef4444;
-      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --amber-subtle: rgba(245, 158, 11, 0.12);
+      --crimson: #f43f5e;
+      --crimson-subtle: rgba(244, 63, 94, 0.16);
+      --violet: #a78bfa;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, "SF Mono", "Cascadia Code", "Source Code Pro", Menlo, Consolas, monospace;
     }
+
     * { box-sizing: border-box; margin: 0; padding: 0; }
+
     body {
       background: var(--bg);
       color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-family: var(--font-sans);
       padding: 24px;
       line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
     }
+
     .header {
       display: flex;
       justify-content: space-between;
@@ -36,69 +49,203 @@ export const MONITOR_HTML = `<!DOCTYPE html>
       flex-wrap: wrap;
       gap: 16px;
     }
-    .brand { display: flex; align-items: center; gap: 12px; }
-    .badge {
-      display: inline-block;
-      padding: 4px 10px;
-      border-radius: 9999px;
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .brand-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.15) 0%, rgba(16, 185, 129, 0.1) 100%);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .brand h2 {
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+
+    .brand p {
       font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 1px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 12px;
+      border-radius: 9999px;
+      font-size: 11px;
       font-weight: 700;
       font-family: var(--font-mono);
       font-variant-numeric: tabular-nums;
-      transition: all 0.2s ease;
+      font-feature-settings: "tnum" 1;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out;
     }
-    .badge-ACTIVE { background: rgba(34, 197, 94, 0.15); color: var(--green); border: 1px solid var(--green); }
-    .badge-STALE { background: rgba(245, 158, 11, 0.15); color: var(--amber); border: 1px solid var(--amber); }
-    .badge-LOCKED { background: rgba(239, 68, 68, 0.2); color: var(--crimson); border: 1px solid var(--crimson); }
-    .badge-KILLED { background: #000; color: #ff3344; border: 1px solid #ff3344; box-shadow: 0 0 12px rgba(255,51,68,0.5); }
-    
-    .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+
+    .badge-ACTIVE {
+      background: var(--green-subtle);
+      color: var(--green);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
+
+    .badge-STALE {
+      background: var(--amber-subtle);
+      color: var(--amber);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+
+    .badge-LOCKED {
+      background: var(--crimson-subtle);
+      color: var(--crimson);
+      border: 1px solid rgba(244, 63, 94, 0.4);
+    }
+
+    .badge-KILLED {
+      background: #000000;
+      color: #ff3344;
+      border: 1px solid #ff3344;
+      box-shadow: 0 0 12px rgba(255, 51, 68, 0.4);
+    }
+
+    .actions {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
     .btn {
       border: none;
-      min-height: 40px;
-      padding: 10px 18px;
+      min-height: 44px;
+      padding: 0 18px;
       border-radius: 8px;
       font-size: 13px;
-      font-weight: 700;
+      font-weight: 600;
       cursor: pointer;
-      display: flex;
+      display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 8px;
-      transition: all 0.15s ease;
       font-family: inherit;
       text-decoration: none;
+      transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
+                  background-color 120ms ease-out,
+                  border-color 120ms ease-out,
+                  box-shadow 120ms ease-out;
+      user-select: none;
     }
-    .btn:active { transform: translateY(1px); }
+
+    .btn:active {
+      transform: scale(0.97);
+    }
+
+    .btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
     .btn-export {
-      background: #1e2230;
+      background: #141724;
       color: var(--text);
       border: 1px solid var(--card-border);
     }
-    .btn-export:hover { background: #262c3f; border-color: #3b4259; }
+
+    .btn-export:hover {
+      background: #1a1e30;
+      border-color: #2b334d;
+    }
+
     .btn-kill {
       background: #dc2626;
-      color: white;
-      box-shadow: 0 0 16px rgba(220, 38, 38, 0.4);
+      color: #ffffff;
+      border: 1px solid #ef4444;
+      box-shadow: 0 0 16px rgba(220, 38, 38, 0.35);
     }
-    .btn-kill:hover { background: #b91c1c; }
-    .btn-kill:disabled { background: #555; cursor: not-allowed; box-shadow: none; }
-    .btn-resume {
-      background: #15803d;
-      color: white;
-      display: none;
-      box-shadow: 0 0 16px rgba(21, 128, 61, 0.4);
-    }
-    .btn-resume:hover { background: #166534; }
 
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-bottom: 16px; }
-    .card { background: var(--card); border: 1px solid var(--card-border); border-radius: 12px; padding: 18px; }
-    .card-title { font-size: 11px; text-transform: uppercase; color: var(--text-muted); margin-bottom: 8px; letter-spacing: 0.5px; }
-    .card-value { font-size: 26px; font-weight: 700; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-    .card-sub { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+    .btn-kill:hover {
+      background: #b91c1c;
+      box-shadow: 0 0 20px rgba(220, 38, 38, 0.5);
+    }
+
+    .btn-kill:disabled {
+      background: #33394a;
+      border-color: #3f475c;
+      color: #717d96;
+      cursor: not-allowed;
+      box-shadow: none;
+      transform: none;
+    }
+
+    .btn-resume {
+      background: #059669;
+      color: #ffffff;
+      display: none;
+      border: 1px solid #10b981;
+      box-shadow: 0 0 16px rgba(16, 185, 129, 0.35);
+    }
+
+    .btn-resume:hover {
+      background: #047857;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      position: relative;
+    }
+
+    .card-title {
+      font-size: 11px;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-bottom: 8px;
+      letter-spacing: 0.06em;
+      font-weight: 600;
+    }
+
+    .card-value {
+      font-size: 26px;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-feature-settings: "tnum" 1;
+      letter-spacing: -0.02em;
+    }
+
+    .card-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 6px;
+    }
 
     .tool-badge {
-      background: #181b26;
-      border: 1px solid #2a3144;
+      background: #141724;
+      border: 1px solid #232a3d;
       color: #38bdf8;
       font-family: var(--font-mono);
       font-size: 11px;
@@ -107,75 +254,251 @@ export const MONITOR_HTML = `<!DOCTYPE html>
       border-radius: 6px;
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+      gap: 6px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+      transition: border-color 150ms ease-out;
     }
 
-    .telemetry-panel { background: var(--card); border: 1px solid var(--card-border); border-radius: 12px; padding: 18px; }
-    .panel-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 12px; }
-    .controls { display: flex; gap: 8px; align-items: center; }
+    .tool-badge:hover {
+      border-color: rgba(56, 189, 248, 0.4);
+    }
+
+    .telemetry-panel {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 18px 20px;
+    }
+
+    .panel-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .status-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .pulse-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      position: relative;
+    }
+
+    .pulse-dot::after {
+      content: '';
+      position: absolute;
+      top: -2px;
+      left: -2px;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: 1px solid var(--green);
+      animation: pulseRadar 2s infinite ease-out;
+    }
+
+    @keyframes pulseRadar {
+      0% { transform: scale(0.8); opacity: 0.8; }
+      100% { transform: scale(2.4); opacity: 0; }
+    }
+
+    .controls {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .search-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
+    .search-icon {
+      position: absolute;
+      left: 10px;
+      color: var(--text-dim);
+      pointer-events: none;
+    }
+
     .search-input {
-      background: #06070a;
+      background: var(--terminal-bg);
       border: 1px solid var(--card-border);
       color: var(--text);
-      padding: 6px 12px;
+      padding: 7px 12px 7px 30px;
       border-radius: 6px;
       font-size: 12px;
       outline: none;
-      width: 170px;
+      width: 180px;
+      font-family: inherit;
+      transition: border-color 150ms ease-out, width 150ms ease-out;
     }
-    .search-input:focus { border-color: var(--accent); }
+
+    .search-input:focus {
+      border-color: var(--accent);
+      width: 220px;
+    }
+
     .filter-btn {
-      background: #181a24;
+      background: #141724;
       border: 1px solid var(--card-border);
       color: var(--text-muted);
-      padding: 5px 10px;
+      padding: 6px 12px;
       border-radius: 6px;
       font-size: 11px;
       font-weight: 600;
       cursor: pointer;
+      transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
     }
-    .filter-btn.active { background: var(--accent); color: #000; border-color: var(--accent); }
 
-    .terminal { background: #06070a; border: 1px solid #181a24; border-radius: 8px; padding: 12px; font-family: var(--font-mono); font-size: 12px; height: 340px; overflow-y: auto; font-variant-numeric: tabular-nums; }
-    .log-row { margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid #141722; display: flex; gap: 12px; align-items: flex-start; }
-    .log-time { color: var(--text-muted); min-width: 80px; }
-    .log-tool { color: var(--accent); font-weight: 600; min-width: 120px; }
+    .filter-btn:hover {
+      color: var(--text);
+      border-color: #2b334d;
+    }
+
+    .filter-btn.active {
+      background: var(--accent);
+      color: #090b10;
+      border-color: var(--accent);
+      font-weight: 700;
+    }
+
+    .terminal {
+      background: var(--terminal-bg);
+      border: 1px solid var(--terminal-border);
+      border-radius: 8px;
+      padding: 14px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      height: 340px;
+      overflow-y: auto;
+      font-variant-numeric: tabular-nums;
+      font-feature-settings: "tnum" 1;
+    }
+
+    .log-row {
+      margin-bottom: 6px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid #10131d;
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      line-height: 1.4;
+    }
+
+    .log-time { color: var(--text-dim); min-width: 80px; }
+    .log-tool { color: var(--accent); font-weight: 600; min-width: 130px; }
     .log-decision-ALLOWED { color: var(--green); font-weight: 600; min-width: 70px; }
     .log-decision-BLOCKED { color: var(--crimson); font-weight: 700; min-width: 70px; }
-    .log-decision-HALTED { color: #ff4444; font-weight: 700; min-width: 70px; }
+    .log-decision-HALTED { color: #ff3344; font-weight: 700; min-width: 70px; }
     .log-decision-INFO { color: #38bdf8; font-weight: 600; min-width: 70px; }
-    .log-meta { color: #8892b0; flex: 1; word-break: break-all; }
+    .log-meta { color: #94a3b8; flex: 1; word-break: break-all; }
 
-    /* Modal styling */
+    /* Modal styling with Emil Kowalski animations */
     .modal-backdrop {
-      position: fixed; top: 0; left: 0; right: 0; bottom: 0;
-      background: rgba(0,0,0,0.75); backdrop-filter: blur(4px);
-      display: none; align-items: center; justify-content: center; z-index: 1000;
+      position: fixed;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(4, 6, 10, 0.82);
+      backdrop-filter: blur(6px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
     }
+
     .modal-box {
-      background: #161822; border: 1px solid #ef4444; border-radius: 12px;
-      padding: 24px; max-width: 440px; width: 90%; box-shadow: 0 0 32px rgba(239, 68, 68, 0.4);
+      background: #111420;
+      border: 1px solid rgba(244, 63, 94, 0.45);
+      border-radius: 12px;
+      padding: 24px;
+      max-width: 440px;
+      width: 90%;
+      box-shadow: 0 0 32px rgba(244, 63, 94, 0.25);
+      animation: modalEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    @keyframes modalEnter {
+      from {
+        opacity: 0;
+        transform: scale(0.96);
+      }
+      to {
+        opacity: 1;
+        transform: scale(1);
+      }
+    }
+
+    .modal-header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .modal-header h3 {
+      color: var(--crimson);
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
     }
   </style>
 </head>
 <body>
   <div class="header">
     <div class="brand">
-      <span style="font-size: 26px;">🛡️</span>
+      <div class="brand-icon">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        </svg>
+      </div>
       <div>
-        <h2>Warden v2 Monitor</h2>
-        <p style="font-size: 12px; color: var(--text-muted);">Fail-Closed Capability Harness for Unattended Agents</p>
+        <h2>Warden Monitor</h2>
+        <p>Fail-Closed Security Harness for Autonomous AI Agents</p>
       </div>
       <span id="state-badge" class="badge badge-ACTIVE" role="status" aria-live="polite">ACTIVE</span>
     </div>
 
     <div class="actions">
       <a id="btn-export" href="/api/audit/export" download="warden_audit_export.jsonl" class="btn btn-export" title="Export tamper-evident audit trail as JSONL">
-        <span>📥</span> Export Audit Log
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="7 10 12 15 17 10"/>
+          <line x1="12" y1="15" x2="12" y2="3"/>
+        </svg>
+        <span>Export Audit Log</span>
       </a>
-      <button id="btn-resume" class="btn btn-resume" onclick="resumeSession()"><span>🔓</span> RESUME SESSION</button>
-      <button id="btn-kill" class="btn btn-kill" onclick="openKillModal()" title="Emergency process-tree termination (Ctrl+Shift+K)"><span>🛑</span> EMERGENCY STOP</button>
+      <button id="btn-resume" class="btn btn-resume" onclick="resumeSession()">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+          <path d="M7 11V7a5 5 0 0 1 9.9-1"/>
+        </svg>
+        <span>RESUME SESSION</span>
+      </button>
+      <button id="btn-kill" class="btn btn-kill" onclick="openKillModal()" title="Emergency process-tree termination (Ctrl+Shift+K)">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/>
+          <line x1="12" y1="8" x2="12" y2="12"/>
+          <line x1="12" y1="16" x2="12.01" y2="16"/>
+        </svg>
+        <span>EMERGENCY STOP</span>
+      </button>
     </div>
   </div>
 
@@ -190,7 +513,7 @@ export const MONITOR_HTML = `<!DOCTYPE html>
       <div id="budget-val" class="card-value" style="color: var(--accent);">$10.00</div>
       <div id="budget-sub" class="card-sub">Spent: $0.00 / Limit: $10.00</div>
       <div id="budget-velocity" class="card-sub" style="color: var(--accent); font-weight: 600; margin-top: 2px;">Velocity: $0.00/min</div>
-      <div style="margin-top: 6px; height: 20px; width: 100%;">
+      <div style="margin-top: 8px; height: 20px; width: 100%;">
         <svg id="spend-sparkline" width="100%" height="20" style="overflow: visible; display: block;"></svg>
       </div>
     </div>
@@ -201,15 +524,15 @@ export const MONITOR_HTML = `<!DOCTYPE html>
     </div>
     <div class="card">
       <div class="card-title">Kill Switch Latency</div>
-      <div id="latency-val" class="card-value" style="color: #a78bfa;">-- ms</div>
+      <div id="latency-val" class="card-value" style="color: var(--violet);">-- ms</div>
       <div class="card-sub">Process-Tree Termination Standby</div>
     </div>
   </div>
 
-  <div class="card" style="margin-bottom: 16px; padding: 14px 18px;">
+  <div class="card" style="margin-bottom: 16px; padding: 14px 20px;">
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
       <div class="card-title" style="margin-bottom: 0;">Active Capability Leases (Least-Privilege Allowlist)</div>
-      <span id="tool-count" class="badge" style="background: rgba(56, 189, 248, 0.15); color: var(--accent); border: 1px solid var(--accent);">0 Tools Granted</span>
+      <span id="tool-count" class="badge" style="background: var(--accent-subtle); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35);">0 Tools Granted</span>
     </div>
     <div id="active-tools-tray" style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
       <span style="font-size: 12px; color: var(--text-muted); font-style: italic;">No tools granted in active lease</span>
@@ -219,18 +542,26 @@ export const MONITOR_HTML = `<!DOCTYPE html>
   <div class="telemetry-panel">
     <div class="panel-header">
       <div style="display: flex; align-items: center; gap: 12px;">
-        <span style="font-weight: 600; font-size: 14px;">Live Gatekeeper Telemetry (SSE)</span>
-        <span id="conn-status" style="color: var(--green); font-size: 12px;">● Connected</span>
+        <span style="font-weight: 600; font-size: 14px;">Live Gatekeeper Telemetry</span>
+        <div class="status-indicator">
+          <div id="pulse-dot" class="pulse-dot"></div>
+          <span id="conn-status" style="font-weight: 500;">Connected</span>
+        </div>
       </div>
       <div class="controls">
-        <input type="text" id="search-box" class="search-input" placeholder="Search [/]..." oninput="filterLogs()">
+        <div class="search-wrap">
+          <svg class="search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <input type="text" id="search-box" class="search-input" placeholder="Search [/]..." oninput="filterLogs()" aria-label="Search telemetry log">
+        </div>
         <button class="filter-btn active" data-filter="ALL" onclick="setFilter('ALL', this)" title="Show all events (Key: 1)">All</button>
         <button class="filter-btn" data-filter="ALLOWED" onclick="setFilter('ALLOWED', this)" title="Show allowed calls (Key: 2)">Allowed</button>
         <button class="filter-btn" data-filter="BLOCKED" onclick="setFilter('BLOCKED', this)" title="Show blocked calls (Key: 3)">Blocked</button>
         <button class="filter-btn" data-filter="HALTED" onclick="setFilter('HALTED', this)" title="Show halted/quarantined calls (Key: 4)">Halted</button>
       </div>
     </div>
-    <div id="terminal" class="terminal">
+    <div id="terminal" class="terminal" role="log" aria-live="polite">
       <div class="log-row">
         <span class="log-time">00:00:00</span>
         <span class="log-tool">SYSTEM</span>
@@ -243,12 +574,18 @@ export const MONITOR_HTML = `<!DOCTYPE html>
   <!-- Kill Modal -->
   <div id="kill-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="kill-title" aria-describedby="kill-desc">
     <div class="modal-box">
-      <h3 id="kill-title" style="color: #ef4444; margin-bottom: 8px;">⚠️ Trigger Emergency Kill Switch?</h3>
-      <p id="kill-desc" style="font-size: 13px; color: var(--text-muted); margin-bottom: 20px;">
+      <div class="modal-header">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f43f5e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
+          <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+        </svg>
+        <h3 id="kill-title">Trigger Emergency Kill Switch?</h3>
+      </div>
+      <p id="kill-desc" style="font-size: 13px; color: var(--text-muted); margin-bottom: 20px; line-height: 1.5;">
         This will immediately terminate the agent process tree, abort in-flight network requests, and permanently lock the session. This cannot be undone.
       </p>
       <div style="display: flex; justify-content: flex-end; gap: 12px;">
-        <button id="modal-cancel-btn" class="btn" style="background: #252836; color: var(--text);" onclick="closeKillModal()">Cancel</button>
+        <button id="modal-cancel-btn" class="btn btn-export" onclick="closeKillModal()">Cancel</button>
         <button id="modal-confirm-btn" class="btn btn-kill" onclick="confirmKill()">Confirm Immediate Kill</button>
       </div>
     </div>
@@ -258,6 +595,7 @@ export const MONITOR_HTML = `<!DOCTYPE html>
     const evtSource = new EventSource('/api/stream');
     const terminal = document.getElementById('terminal');
     const connStatus = document.getElementById('conn-status');
+    const pulseDot = document.getElementById('pulse-dot');
     const btnResume = document.getElementById('btn-resume');
     const btnKill = document.getElementById('btn-kill');
 
@@ -276,13 +614,15 @@ export const MONITOR_HTML = `<!DOCTYPE html>
     }
 
     evtSource.onopen = () => {
-      connStatus.textContent = '● Live Connected';
+      connStatus.textContent = 'Live Connected';
       connStatus.style.color = 'var(--green)';
+      pulseDot.style.backgroundColor = 'var(--green)';
     };
 
     evtSource.onerror = () => {
-      connStatus.textContent = '○ Reconnecting...';
+      connStatus.textContent = 'Reconnecting...';
       connStatus.style.color = 'var(--crimson)';
+      pulseDot.style.backgroundColor = 'var(--crimson)';
     };
 
     function appendLog(time, tool, decision, meta) {
@@ -334,7 +674,7 @@ export const MONITOR_HTML = `<!DOCTYPE html>
       tools.forEach(tool => {
         const badge = document.createElement('span');
         badge.className = 'tool-badge';
-        badge.textContent = '⚡ ' + tool;
+        badge.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> ' + tool;
         tray.appendChild(badge);
       });
     }
@@ -346,7 +686,7 @@ export const MONITOR_HTML = `<!DOCTYPE html>
       blastVal.textContent = (score !== undefined ? score : '--') + ' / 100';
       if (toxic) {
         blastVal.style.color = 'var(--crimson)';
-        blastSub.textContent = '⚠️ Toxic: Rule-of-Two Violation Detected!';
+        blastSub.textContent = 'Rule-of-Two Blast Radius Violation!';
         blastSub.style.color = 'var(--crimson)';
       } else if (score > 60) {
         blastVal.style.color = 'var(--amber)';
@@ -405,7 +745,7 @@ export const MONITOR_HTML = `<!DOCTYPE html>
       if (reason && reasonEl) reasonEl.textContent = reason;
 
       if (state === 'LOCKED') {
-        btnResume.style.display = 'flex';
+        btnResume.style.display = 'inline-flex';
       } else {
         btnResume.style.display = 'none';
       }
@@ -530,7 +870,7 @@ export const MONITOR_HTML = `<!DOCTYPE html>
       closeKillModal();
       btnKill.disabled = true;
       const prevHtml = btnKill.innerHTML;
-      btnKill.innerHTML = '<span>⏳</span> TERMINATING...';
+      btnKill.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg> <span>TERMINATING...</span>';
       try {
         const res = await fetch('/api/kill', {
           method: 'POST',

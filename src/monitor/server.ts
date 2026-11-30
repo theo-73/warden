@@ -23,6 +23,7 @@ export function startMonitorServer(options: MonitorServerOptions) {
   const host = options.host || process.env.WARDEN_HOST || '127.0.0.1';
   const operatorToken = randomBytes(24).toString('hex');
   const sseClients = new Set<ServerResponse>();
+  let killSwitchExecuted = 0;
   const defaultMcpServer = new WardenMcpServer(proxy);
   const activeMcpTransports = new Map<string, SSEServerTransport>();
 
@@ -151,6 +152,7 @@ export function startMonitorServer(options: MonitorServerOptions) {
         return res.end(JSON.stringify({ error: 'Unauthorized: valid operator token or master secret required' }));
       }
       const result = await killDaemon.executeKill();
+      killSwitchExecuted++;
       proxy.stateMachine.kill('Manual emergency kill button clicked');
       proxy.abortInFlight();
 
@@ -247,6 +249,38 @@ export function startMonitorServer(options: MonitorServerOptions) {
         return res.end(JSON.stringify({ error: 'MCP session not found or expired' }));
       }
       await transport.handlePostMessage(req, res);
+      return;
+    }
+
+    // 9. Standard Prometheus Metrics Endpoint
+    if (url.pathname === '/metrics' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' });
+      const lines: string[] = [];
+
+      lines.push('# HELP warden_active_state Current gateway state (1 if active, 0 otherwise)');
+      lines.push('# TYPE warden_active_state gauge');
+      const st = proxy.stateMachine.state;
+      for (const s of ['ACTIVE', 'STALE', 'LOCKED', 'KILLED']) {
+        lines.push(`warden_active_state{state="${s}"} ${st === s ? 1 : 0}`);
+      }
+
+      lines.push('\n# HELP warden_budget_spent_cents_total Total budget spent in cents');
+      lines.push('# TYPE warden_budget_spent_cents_total counter');
+      lines.push(`warden_budget_spent_cents_total ${proxy.spendBreaker.currentSpendCents}`);
+
+      lines.push('\n# HELP warden_budget_remaining_cents Total budget remaining in cents');
+      lines.push('# TYPE warden_budget_remaining_cents gauge');
+      lines.push(`warden_budget_remaining_cents ${proxy.spendBreaker.remainingBudgetCents}`);
+
+      lines.push('\n# HELP warden_active_sessions_total Active capability lease sessions');
+      lines.push('# TYPE warden_active_sessions_total gauge');
+      lines.push(`warden_active_sessions_total ${proxy.getActiveSessionsCount()}`);
+
+      lines.push('\n# HELP warden_kill_switch_executions_total Kill switch executions');
+      lines.push('# TYPE warden_kill_switch_executions_total counter');
+      lines.push(`warden_kill_switch_executions_total ${killSwitchExecuted}`);
+
+      res.end(lines.join('\n') + '\n');
       return;
     }
 

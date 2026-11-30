@@ -22,14 +22,18 @@ import (
 )
 
 type Server struct {
-	Proxy         *gateway.GatekeeperProxy
-	Logger        *audit.HashChainedAuditLogger
-	Job           *sandbox.JobObject
-	OperatorToken string
-	clientsMu     sync.Mutex
-	clients       map[chan string]bool
-	mcpSessionsMu sync.Mutex
-	mcpSessions   map[string]chan string
+	Proxy              *gateway.GatekeeperProxy
+	Logger             *audit.HashChainedAuditLogger
+	Job                *sandbox.JobObject
+	OperatorToken      string
+	clientsMu          sync.Mutex
+	clients            map[chan string]bool
+	mcpSessionsMu      sync.Mutex
+	mcpSessions        map[string]chan string
+	metricsMu          sync.Mutex
+	totalToolCalls     map[string]map[string]int64
+	totalBreakerTrips  map[string]int64
+	killSwitchExecuted int64
 }
 
 func NewServer(p *gateway.GatekeeperProxy, l *audit.HashChainedAuditLogger, j *sandbox.JobObject) *Server {
@@ -38,16 +42,23 @@ func NewServer(p *gateway.GatekeeperProxy, l *audit.HashChainedAuditLogger, j *s
 	operatorToken := hex.EncodeToString(b)
 
 	s := &Server{
-		Proxy:         p,
-		Logger:        l,
-		Job:           j,
-		OperatorToken: operatorToken,
-		clients:       make(map[chan string]bool),
-		mcpSessions:   make(map[string]chan string),
+		Proxy:              p,
+		Logger:             l,
+		Job:                j,
+		OperatorToken:      operatorToken,
+		clients:            make(map[chan string]bool),
+		mcpSessions:        make(map[string]chan string),
+		totalToolCalls:     make(map[string]map[string]int64),
+		totalBreakerTrips:  make(map[string]int64),
 	}
 
 	// Listen for proxy state changes and broadcast to SSE
 	p.StateMachine.OnChange(func(evt state.StateChangeEvent) {
+		if evt.To == types.StateLocked && evt.Reason != "" {
+			s.metricsMu.Lock()
+			s.totalBreakerTrips[evt.Reason]++
+			s.metricsMu.Unlock()
+		}
 		b, _ := json.Marshal(evt)
 		s.Broadcast("state_change", string(b))
 		if l != nil {
@@ -67,6 +78,16 @@ func NewServer(p *gateway.GatekeeperProxy, l *audit.HashChainedAuditLogger, j *s
 	// Listen for tool execution events
 	go func() {
 		for evt := range p.Events() {
+			toolName, _ := evt["tool_name"].(string)
+			decision, _ := evt["decision"].(string)
+			if toolName != "" && decision != "" {
+				s.metricsMu.Lock()
+				if _, ok := s.totalToolCalls[toolName]; !ok {
+					s.totalToolCalls[toolName] = make(map[string]int64)
+				}
+				s.totalToolCalls[toolName][decision]++
+				s.metricsMu.Unlock()
+			}
 			evt["remaining_budget"] = p.Spend.GetRemaining()
 			evt["current_spend"] = p.Spend.GetCurrentSpend()
 			capAnalysis := lease.AnalyzeCapabilityGraph(p.GetRegisteredTools())
@@ -464,6 +485,62 @@ func (s *Server) Handler() http.Handler {
 		} else {
 			w.WriteHeader(http.StatusAccepted)
 		}
+	})
+
+		// 9. Standard Prometheus Metrics Endpoint
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+		s.setCORS(w, r)
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+
+		var b strings.Builder
+		fmt.Fprintf(&b, "# HELP warden_active_state Current gateway state (1 if active, 0 otherwise)\n")
+		fmt.Fprintf(&b, "# TYPE warden_active_state gauge\n")
+		st := s.Proxy.StateMachine.GetState()
+		for _, stateName := range []types.WardenState{types.StateActive, types.StateStale, types.StateLocked, types.StateKilled} {
+			val := 0
+			if st == stateName {
+				val = 1
+			}
+			fmt.Fprintf(&b, "warden_active_state{state=\"%s\"} %d\n", stateName, val)
+		}
+
+		fmt.Fprintf(&b, "\n# HELP warden_budget_spent_cents_total Total budget spent in cents\n")
+		fmt.Fprintf(&b, "# TYPE warden_budget_spent_cents_total counter\n")
+		fmt.Fprintf(&b, "warden_budget_spent_cents_total %d\n", s.Proxy.Spend.GetCurrentSpend())
+
+		fmt.Fprintf(&b, "\n# HELP warden_budget_remaining_cents Total budget remaining in cents\n")
+		fmt.Fprintf(&b, "# TYPE warden_budget_remaining_cents gauge\n")
+		fmt.Fprintf(&b, "warden_budget_remaining_cents %d\n", s.Proxy.Spend.GetRemaining())
+
+		fmt.Fprintf(&b, "\n# HELP warden_active_sessions_total Active capability lease sessions\n")
+		fmt.Fprintf(&b, "# TYPE warden_active_sessions_total gauge\n")
+		fmt.Fprintf(&b, "warden_active_sessions_total %d\n", s.Proxy.GetActiveSessionsCount())
+
+		s.metricsMu.Lock()
+		fmt.Fprintf(&b, "\n# HELP warden_tool_calls_total Total tool calls intercepted by decision\n")
+		fmt.Fprintf(&b, "# TYPE warden_tool_calls_total counter\n")
+		for tool, decisions := range s.totalToolCalls {
+			for decision, count := range decisions {
+				fmt.Fprintf(&b, "warden_tool_calls_total{tool=\"%s\",decision=\"%s\"} %d\n", tool, decision, count)
+			}
+		}
+
+		fmt.Fprintf(&b, "\n# HELP warden_breaker_trips_total Total circuit breaker trips\n")
+		fmt.Fprintf(&b, "# TYPE warden_breaker_trips_total counter\n")
+		for breaker, count := range s.totalBreakerTrips {
+			fmt.Fprintf(&b, "warden_breaker_trips_total{breaker=\"%s\"} %d\n", breaker, count)
+		}
+
+		fmt.Fprintf(&b, "\n# HELP warden_kill_switch_executions_total Kill switch executions\n")
+		fmt.Fprintf(&b, "# TYPE warden_kill_switch_executions_total counter\n")
+		fmt.Fprintf(&b, "warden_kill_switch_executions_total %d\n", s.killSwitchExecuted)
+		s.metricsMu.Unlock()
+
+		_, _ = w.Write([]byte(b.String()))
 	})
 
 	return mux

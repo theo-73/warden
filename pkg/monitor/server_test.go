@@ -184,3 +184,33 @@ func TestSseStreamEndpoint(t *testing.T) {
 		t.Errorf("expected text/event-stream, got %s", contentType)
 	}
 }
+
+func TestPrometheusMetricsEndpoint(t *testing.T) {
+	server, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	handler := server.Handler()
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	w := httptest.NewRecorder()
+
+	handler.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Errorf("expected status 200, got %d", w.Code)
+	}
+
+	body := w.Body.String()
+	expectedMetrics := []string{
+		"warden_active_state",
+		"warden_budget_spent_cents_total",
+		"warden_budget_remaining_cents",
+		"warden_active_sessions_total",
+		"warden_kill_switch_executions_total",
+	}
+
+	for _, metric := range expectedMetrics {
+		if !strings.Contains(body, metric) {
+			t.Errorf("expected metrics to contain %q, but got:\n%s", metric, body)
+		}
+	}
+}

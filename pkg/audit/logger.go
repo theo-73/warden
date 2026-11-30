@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -43,6 +44,49 @@ func NewAuditLogger(filePath string) (*HashChainedAuditLogger, error) {
 	return logger, nil
 }
 
+func (l *HashChainedAuditLogger) syncLastEntryFromDisk() {
+	f, err := os.Open(l.filePath)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+
+	stat, err := f.Stat()
+	if err != nil || stat.Size() == 0 {
+		return
+	}
+
+	readSize := int64(4096)
+	if stat.Size() < readSize {
+		readSize = stat.Size()
+	}
+
+	buf := make([]byte, readSize)
+	_, err = f.ReadAt(buf, stat.Size()-readSize)
+	if err != nil && err != io.EOF {
+		return
+	}
+
+	trimmed := strings.TrimRight(string(buf), "\r\n")
+	idx := strings.LastIndexByte(trimmed, '\n')
+	var lastLine string
+	if idx >= 0 {
+		lastLine = trimmed[idx+1:]
+	} else {
+		lastLine = trimmed
+	}
+
+	if lastLine != "" {
+		var lastEntry types.AuditLogEntry
+		if err := json.Unmarshal([]byte(lastLine), &lastEntry); err == nil {
+			if lastEntry.SequenceID >= l.sequenceID {
+				l.sequenceID = lastEntry.SequenceID
+				l.lastHash = lastEntry.EntryHash
+			}
+		}
+	}
+}
+
 func (l *HashChainedAuditLogger) LogEvent(
 	eventType string,
 	leaseID string,
@@ -51,19 +95,8 @@ func (l *HashChainedAuditLogger) LogEvent(
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	// Re-sync with disk state in case another process appended an entry
-	if data, err := os.ReadFile(l.filePath); err == nil && len(data) > 0 {
-		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-		if len(lines) > 0 && lines[len(lines)-1] != "" {
-			var lastEntry types.AuditLogEntry
-			if err := json.Unmarshal([]byte(lines[len(lines)-1]), &lastEntry); err == nil {
-				if lastEntry.SequenceID >= l.sequenceID {
-					l.sequenceID = lastEntry.SequenceID
-					l.lastHash = lastEntry.EntryHash
-				}
-			}
-		}
-	}
+	// O(1) tail read: Re-sync with disk state in case another process appended an entry
+	l.syncLastEntryFromDisk()
 
 	nextSeq := l.sequenceID + 1
 	now := time.Now().UnixMilli()

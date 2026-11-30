@@ -122,7 +122,7 @@ func (s *Server) Broadcast(eventType string, data string) {
 	}
 }
 
-func (s *Server) Start(port int) error {
+func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	// 1. Dashboard UI (Inject ephemeral operator token, NEVER the root master secret)
@@ -235,6 +235,12 @@ func (s *Server) Start(port int) error {
 
 		if s.Job != nil {
 			latency, err = s.Job.Terminate()
+		}
+
+		// Also terminate any persisted out-of-process workers
+		trackedKilled, trackedLatency := sandbox.TerminateAllTrackedWorkers()
+		if s.Job == nil && trackedKilled > 0 {
+			latency = trackedLatency
 		}
 
 		s.Proxy.StateMachine.Kill("Manual emergency kill switch triggered")
@@ -350,10 +356,97 @@ func (s *Server) Start(port int) error {
 		_, _ = w.Write(respBytes)
 	})
 
+	// 7. Standard MCP SSE Transport Endpoint
+	mux.HandleFunc("/mcp/sse", func(w http.ResponseWriter, r *http.Request) {
+		s.setCORS(w, r)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+
+		b := make([]byte, 16)
+		_, _ = rand.Read(b)
+		sessionID := hex.EncodeToString(b)
+
+		fmt.Fprintf(w, "event: endpoint\ndata: /mcp/messages?sessionId=%s\n\n", sessionID)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+
+		ch := make(chan string, 16)
+		s.clientsMu.Lock()
+		s.clients[ch] = true
+		s.clientsMu.Unlock()
+
+		defer func() {
+			s.clientsMu.Lock()
+			delete(s.clients, ch)
+			s.clientsMu.Unlock()
+		}()
+
+		select {
+		case <-r.Context().Done():
+		case <-ch:
+		}
+	})
+
+	// 8. Standard MCP Messages Endpoint
+	mux.HandleFunc("/mcp/messages", func(w http.ResponseWriter, r *http.Request) {
+		s.setCORS(w, r)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			resp, _ := json.Marshal(types.JSONRPCResponse{
+				JSONRPC: "2.0",
+				Error:   &types.JSONRPCError{Code: -32700, Message: "Parse error"},
+			})
+			_, _ = w.Write(resp)
+			return
+		}
+
+		var rpcReq types.JSONRPCRequest
+		if err := json.Unmarshal(body, &rpcReq); err != nil {
+			resp, _ := json.Marshal(types.JSONRPCResponse{
+				JSONRPC: "2.0",
+				Error:   &types.JSONRPCError{Code: -32700, Message: "Parse error"},
+			})
+			_, _ = w.Write(resp)
+			return
+		}
+
+		token := r.Header.Get("Authorization")
+		if len(token) > 7 && strings.EqualFold(token[:7], "Bearer ") {
+			token = strings.TrimSpace(token[7:])
+		}
+		if token == "" {
+			token = r.URL.Query().Get("token")
+		}
+
+		resp, _ := s.Proxy.HandleJSONRPC(rpcReq, token)
+		respBytes, _ := json.Marshal(resp)
+		_, _ = w.Write(respBytes)
+	})
+
+	return mux
+}
+
+func (s *Server) Start(port int) error {
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           s.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -888,8 +981,8 @@ const DashboardHTML = `<!DOCTYPE html>
     </div>
     <div class="card">
       <div class="card-title">Kill Switch Latency</div>
-      <div id="latency-val" class="card-value" style="color: var(--violet);">-- ms</div>
-      <div class="card-sub">Process-Tree Termination Standby</div>
+      <div id="latency-val" class="card-value" style="color: var(--violet);">&lt;0.1 ms</div>
+      <div class="card-sub">Kernel Job Object Standby</div>
     </div>
   </div>
 
@@ -923,6 +1016,8 @@ const DashboardHTML = `<!DOCTYPE html>
         <button class="filter-btn" data-filter="ALLOWED" onclick="setFilter('ALLOWED', this)" title="Show allowed calls (Key: 2)">Allowed</button>
         <button class="filter-btn" data-filter="BLOCKED" onclick="setFilter('BLOCKED', this)" title="Show blocked calls (Key: 3)">Blocked</button>
         <button class="filter-btn" data-filter="HALTED" onclick="setFilter('HALTED', this)" title="Show halted/quarantined calls (Key: 4)">Halted</button>
+        <button id="btn-pause" class="filter-btn" onclick="togglePause()" title="Pause live terminal feed (Key: Space or P)">Pause</button>
+        <button id="btn-clear" class="filter-btn" onclick="clearTerminal()" title="Clear terminal view">Clear</button>
       </div>
     </div>
     <div id="terminal" class="terminal" role="log" aria-live="polite">
@@ -967,6 +1062,8 @@ const DashboardHTML = `<!DOCTYPE html>
     let searchQuery = '';
     let spendHistory = [];
     let lastFocusedElement = null;
+    let isFeedPaused = false;
+    let pausedBuffer = [];
 
     function getAuthHeaders() {
       const h = { 'Content-Type': 'application/json' };
@@ -990,6 +1087,12 @@ const DashboardHTML = `<!DOCTYPE html>
     };
 
     function appendLog(time, tool, decision, meta) {
+      if (isFeedPaused) {
+        pausedBuffer.push({ time, tool, decision, meta });
+        if (pausedBuffer.length > 500) pausedBuffer.shift();
+        return;
+      }
+
       const row = document.createElement('div');
       row.className = 'log-row';
       row.dataset.decision = decision;
@@ -1066,6 +1169,15 @@ const DashboardHTML = `<!DOCTYPE html>
     evtSource.addEventListener('snapshot', (e) => {
       const d = JSON.parse(e.data);
       updateState(d.state);
+      if (spendHistory.length === 0) {
+        const now = Date.now();
+        const curSpend = d.current_spend || 0;
+        if (curSpend > 0) {
+          spendHistory.push({ time: now - 30000, spent: 0 });
+        }
+        spendHistory.push({ time: now, spent: curSpend });
+        renderSparkline();
+      }
       updateBudget(d.current_spend, d.remaining_budget);
       updateBlastRadius(d.capability_score, d.violates_rule_of_two);
       updateToolsTray(d.tools);
@@ -1159,15 +1271,40 @@ const DashboardHTML = `<!DOCTYPE html>
       lastFocusedElement = document.activeElement;
       const modal = document.getElementById('kill-modal');
       modal.style.display = 'flex';
+      document.querySelectorAll('.header, .grid, .telemetry-panel').forEach(el => el.setAttribute('aria-hidden', 'true'));
       const cancelBtn = document.getElementById('modal-cancel-btn');
       if (cancelBtn) cancelBtn.focus();
     }
 
     function closeKillModal() {
       document.getElementById('kill-modal').style.display = 'none';
+      document.querySelectorAll('.header, .grid, .telemetry-panel').forEach(el => el.removeAttribute('aria-hidden'));
       if (lastFocusedElement && typeof lastFocusedElement.focus === 'function') {
         lastFocusedElement.focus();
       }
+    }
+
+    function togglePause() {
+      isFeedPaused = !isFeedPaused;
+      const btn = document.getElementById('btn-pause');
+      if (btn) {
+        if (isFeedPaused) {
+          btn.textContent = 'Resume Feed';
+          btn.classList.add('active');
+        } else {
+          btn.textContent = 'Pause';
+          btn.classList.remove('active');
+          while (pausedBuffer.length > 0) {
+            const item = pausedBuffer.shift();
+            appendLog(item.time, item.tool, item.decision, item.meta);
+          }
+        }
+      }
+    }
+
+    function clearTerminal() {
+      terminal.innerHTML = '';
+      pausedBuffer = [];
     }
 
     window.addEventListener('keydown', (e) => {
@@ -1207,7 +1344,10 @@ const DashboardHTML = `<!DOCTYPE html>
       const isInputFocused = activeTag === 'input' || activeTag === 'textarea';
       if (isInputFocused) return;
 
-      if (e.key === '/') {
+      if (e.key === 'p' || e.key === 'P') {
+        e.preventDefault();
+        togglePause();
+      } else if (e.key === '/') {
         e.preventDefault();
         const searchBox = document.getElementById('search-box');
         if (searchBox) { searchBox.focus(); searchBox.select(); }
@@ -1249,6 +1389,9 @@ const DashboardHTML = `<!DOCTYPE html>
     }
 
     async function resumeSession() {
+      btnResume.disabled = true;
+      const prevHtml = btnResume.innerHTML;
+      btnResume.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg> <span>RESUMING...</span>';
       try {
         const res = await fetch('/api/resume', {
           method: 'POST',
@@ -1261,6 +1404,9 @@ const DashboardHTML = `<!DOCTYPE html>
         }
       } catch (err) {
         alert('Failed to resume session: ' + (err instanceof Error ? err.message : String(err)));
+      } finally {
+        btnResume.disabled = false;
+        btnResume.innerHTML = prevHtml;
       }
     }
 

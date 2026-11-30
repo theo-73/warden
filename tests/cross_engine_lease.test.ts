@@ -8,7 +8,21 @@ import { issueLease, appendCaveat, verifyLease, deserializeToken } from '../src/
 
 const MASTER_SECRET = 'cross_engine_shared_secret_42';
 
+function isGoInstalled(): boolean {
+  try {
+    execSync('go version', { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 test('Cross-Engine HMAC Token Compatibility (Go <-> TypeScript)', async (t) => {
+  if (!isGoInstalled()) {
+    t.skip('Go toolchain not found in PATH; skipping cross-engine binary interop tests');
+    return;
+  }
+
   await t.test('TypeScript verifies token issued by Go', () => {
     const tempFile = join(process.cwd(), 'temp_go_issuer.go');
     const goScript = `package main

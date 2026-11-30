@@ -11,7 +11,7 @@ import { GatekeeperProxy } from '../src/gatekeeper/proxy.js';
 import { HashChainedAuditLogger } from '../src/audit/logger.js';
 import { startMonitorServer } from '../src/monitor/server.js';
 import { createMockBillingTool, createMockInboxTool, createMockFsTool } from '../src/tools/index.js';
-import { hashToolDefinition } from '../src/lease/crypto.js';
+import { hashToolDefinition, computeSha256 } from '../src/lease/crypto.js';
 import { spawn } from 'node:child_process';
 import { WardenMcpServer } from '../src/mcp/server.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -86,9 +86,25 @@ async function main() {
     }
 
     case 'issue': {
-      const budget = Number(args[1] || 500); // 500 cents ($5.00)
-      const ttl = Number(args[2] || 600);    // 10 minutes
-      const tools = ['mock_billing', 'mock_inbox', 'mock_fs'];
+      let budget = 500; // 500 cents ($5.00)
+      let ttl = 600;    // 10 minutes
+      let tools = ['mock_billing', 'mock_inbox', 'mock_fs'];
+
+      const positional: string[] = [];
+      for (let i = 1; i < args.length; i++) {
+        if (args[i] === '--tools' && i + 1 < args.length) {
+          tools = args[i + 1].split(',').map(s => s.trim()).filter(Boolean);
+          i++;
+        } else if (args[i].startsWith('--tools=')) {
+          tools = args[i].slice('--tools='.length).split(',').map(s => s.trim()).filter(Boolean);
+        } else {
+          positional.push(args[i]);
+        }
+      }
+
+      if (positional[0]) budget = Number(positional[0]) || 500;
+      if (positional[1]) ttl = Number(positional[1]) || 600;
+      if (tools.length === 0) tools = ['mock_billing', 'mock_inbox', 'mock_fs'];
 
       // Compute tool schema hashes for mock tools matching Go's implementation
       const billing = createMockBillingTool();
@@ -99,6 +115,11 @@ async function main() {
         mock_inbox: hashToolDefinition(inbox.capability),
         mock_fs: hashToolDefinition(fs.capability)
       };
+      for (const t of tools) {
+        if (!toolHashes[t]) {
+          toolHashes[t] = computeSha256(`${t}:dynamic_tool`);
+        }
+      }
 
       const masterSecret = requireMasterSecret();
       const token = issueLease(masterSecret, {

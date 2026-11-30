@@ -146,14 +146,47 @@ func runIssue(args []string) {
 	secret := getMasterSecret()
 	var budget int64 = 500 // $5.00
 	var ttl int64 = 600    // 10 minutes
+	allowedTools := []string{"mock_billing", "mock_inbox", "mock_fs"}
 
-	if len(args) > 0 {
-		if b, err := strconv.ParseInt(args[0], 10, 64); err == nil {
+	var positional []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--tools" && i+1 < len(args) {
+			raw := strings.Split(args[i+1], ",")
+			var parsed []string
+			for _, t := range raw {
+				t = strings.TrimSpace(t)
+				if t != "" {
+					parsed = append(parsed, t)
+				}
+			}
+			if len(parsed) > 0 {
+				allowedTools = parsed
+			}
+			i++
+		} else if strings.HasPrefix(args[i], "--tools=") {
+			raw := strings.Split(strings.TrimPrefix(args[i], "--tools="), ",")
+			var parsed []string
+			for _, t := range raw {
+				t = strings.TrimSpace(t)
+				if t != "" {
+					parsed = append(parsed, t)
+				}
+			}
+			if len(parsed) > 0 {
+				allowedTools = parsed
+			}
+		} else {
+			positional = append(positional, args[i])
+		}
+	}
+
+	if len(positional) > 0 {
+		if b, err := strconv.ParseInt(positional[0], 10, 64); err == nil {
 			budget = b
 		}
 	}
-	if len(args) > 1 {
-		if t, err := strconv.ParseInt(args[1], 10, 64); err == nil {
+	if len(positional) > 1 {
+		if t, err := strconv.ParseInt(positional[1], 10, 64); err == nil {
 			ttl = t
 		}
 	}
@@ -163,10 +196,15 @@ func runIssue(args []string) {
 	for _, t := range dummyProxy.GetRegisteredTools() {
 		toolHashes[t.Name] = lease.HashToolDefinition(t)
 	}
+	for _, tName := range allowedTools {
+		if _, exists := toolHashes[tName]; !exists {
+			toolHashes[tName] = lease.ComputeSHA256([]byte(fmt.Sprintf("%s:dynamic_tool", tName)))
+		}
+	}
 
 	token, err := lease.IssueLease(
 		secret,
-		[]string{"mock_billing", "mock_inbox", "mock_fs"},
+		allowedTools,
 		budget,
 		ttl,
 		toolHashes,
@@ -213,7 +251,12 @@ func runKill(args []string) {
 		}
 	}
 
-	// Offline fallback: if HTTP request failed, terminate via OS signals if PID is provided
+	// Offline fallback: if HTTP request failed, terminate tracked workers or specified PID
+	if killed, killLatency := sandbox.TerminateAllTrackedWorkers(); killed > 0 {
+		fmt.Printf("✅ Terminated %d tracked agent worker process(es) in %v.\n", killed, killLatency)
+		return
+	}
+
 	if targetPid > 0 {
 		fmt.Printf("⚠️  Gateway server offline (%v). Invoking offline native process kill for PID %d...\n", err, targetPid)
 		p, findErr := os.FindProcess(targetPid)
@@ -370,6 +413,8 @@ func runSandbox(args []string) {
 		fmt.Fprintf(os.Stderr, "Failed to start agent: %v\n", err)
 		return
 	}
+	_ = sandbox.SaveWorkerPID(cmd.Process.Pid, "agent")
+	defer sandbox.RemoveWorkerPID(cmd.Process.Pid)
 
 	if job != nil {
 		if err := job.AssignProcess(cmd); err != nil {

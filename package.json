@@ -1,7 +1,7 @@
 {
   "name": "warden",
   "version": "1.0.0",
-  "description": "Fail-closed safety harness and capability lifecycle gatekeeper for unattended AI agents",
+  "description": "An evidence-first on-call investigation agent constrained by a deterministic policy gateway, signed capability leases, and a kernel-enforced kill switch.",
   "main": "dist/src/index.js",
   "type": "module",
   "bin": {
@@ -9,9 +9,14 @@
   },
   "scripts": {
     "build": "tsc",
+    "go:build": "go build -o warden.exe ./cmd/warden",
+    "go:test": "go vet ./... && go test -count=1 ./...",
     "start": "tsx bin/warden.ts start",
     "serve": "tsx bin/warden.ts serve",
-    "test": "tsx --test tests/lease.test.ts tests/cross_engine_lease.test.ts tests/state_breakers.test.ts tests/gatekeeper.test.ts tests/kill_switch.test.ts tests/audit_chain.test.ts tests/trap_pack.test.ts tests/mcp_server.test.ts tests/security_fixes.test.ts tests/upstream_proxy.test.ts",
+    "test": "tsx --test tests/lease.test.ts tests/cross_engine_lease.test.ts tests/state_breakers.test.ts tests/gatekeeper.test.ts tests/kill_switch.test.ts tests/audit_chain.test.ts tests/trap_pack.test.ts tests/mcp_server.test.ts tests/security_fixes.test.ts tests/upstream_proxy.test.ts tests/agent_loop.test.ts",
+    "doctor": "./warden.exe doctor",
+    "demo": "./warden.exe demo checkout-shipping-slowdown",
+    "eval": "./warden.exe eval --out reports",
     "issue": "tsx bin/warden.ts issue",
     "kill": "tsx bin/warden.ts kill",
     "verify": "tsx bin/warden.ts verify",
@@ -35,6 +40,9 @@
     "typescript": "^5.7.2"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2"
+    "@google/genai": "^3.6.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1"
   }
 }

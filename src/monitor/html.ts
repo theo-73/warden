@@ -24,8 +24,8 @@ export const MONITOR_HTML = `<!DOCTYPE html>
       --crimson: #f43f5e;
       --crimson-subtle: rgba(244, 63, 94, 0.16);
       --violet: #a78bfa;
-      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-      --font-mono: ui-monospace, "SF Mono", "Cascadia Code", "Source Code Pro", Menlo, Consolas, monospace;
+      --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+      --font-mono: "JetBrains Mono", "Geist Mono", "SF Mono", Menlo, Consolas, monospace;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -117,10 +117,10 @@ export const MONITOR_HTML = `<!DOCTYPE html>
     }
 
     .badge-KILLED {
-      background: #000000;
-      color: #ff3344;
-      border: 1px solid #ff3344;
-      box-shadow: 0 0 12px rgba(255, 51, 68, 0.4);
+      background: #0f0a0d;
+      color: #ff4d5e;
+      border: 1px solid rgba(255, 77, 94, 0.45);
+      box-shadow: 0 0 12px rgba(255, 77, 94, 0.25);
     }
 
     .actions {
@@ -387,20 +387,38 @@ export const MONITOR_HTML = `<!DOCTYPE html>
     }
 
     .log-row {
-      margin-bottom: 6px;
-      padding-bottom: 6px;
+      margin-bottom: 4px;
+      padding: 6px 10px;
+      border-radius: 6px;
       border-bottom: 1px solid #10131d;
       display: flex;
       gap: 12px;
       align-items: flex-start;
       line-height: 1.4;
+      cursor: pointer;
+      user-select: none;
+      transition: background-color 100ms ease, border-color 100ms ease;
+    }
+
+    .log-row:hover {
+      background-color: #121624;
+      border-bottom-color: #1b2133;
+    }
+
+    .log-row:active {
+      background-color: #171c2e;
+    }
+
+    .log-row:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -1px;
     }
 
     .log-time { color: var(--text-dim); min-width: 80px; }
     .log-tool { color: var(--accent); font-weight: 600; min-width: 130px; }
     .log-decision-ALLOWED { color: var(--green); font-weight: 600; min-width: 70px; }
     .log-decision-BLOCKED { color: var(--crimson); font-weight: 700; min-width: 70px; }
-    .log-decision-HALTED { color: #ff3344; font-weight: 700; min-width: 70px; }
+    .log-decision-HALTED { color: #ff4d5e; font-weight: 700; min-width: 70px; }
     .log-decision-INFO { color: #38bdf8; font-weight: 600; min-width: 70px; }
     .log-meta { color: #94a3b8; flex: 1; word-break: break-all; }
 
@@ -449,6 +467,224 @@ export const MONITOR_HTML = `<!DOCTYPE html>
       color: var(--crimson);
       font-size: 16px;
       font-weight: 700;
+    }
+
+    /* Slide-over Inspector Drawer */
+    .inspector-backdrop {
+      position: fixed;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(4, 6, 10, 0.72);
+      backdrop-filter: blur(4px);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms cubic-bezier(0.16, 1, 0.3, 1);
+      z-index: 998;
+    }
+
+    .inspector-backdrop.open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .inspector-drawer {
+      position: fixed;
+      top: 0; right: 0; bottom: 0;
+      width: 480px;
+      max-width: 90vw;
+      background: #0d1019;
+      border-left: 1px solid var(--card-border);
+      box-shadow: -12px 0 36px rgba(0, 0, 0, 0.65);
+      transform: translateX(100%);
+      transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+      z-index: 999;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .inspector-drawer.open {
+      transform: translateX(0);
+    }
+
+    .inspector-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--card-border);
+      background: #111422;
+    }
+
+    .inspector-title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .inspector-tool-name {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+      font-family: var(--font-mono);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .inspector-close-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      cursor: pointer;
+      padding: 6px;
+      border-radius: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: color 120ms ease, background-color 120ms ease;
+    }
+
+    .inspector-close-btn:hover {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .inspector-body {
+      padding: 20px;
+      overflow-y: auto;
+      flex: 1;
+    }
+
+    .inspector-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+
+    .inspector-meta-item {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+
+    .inspector-meta-label {
+      display: block;
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--text-dim);
+      letter-spacing: 0.06em;
+      margin-bottom: 4px;
+    }
+
+    .inspector-meta-val {
+      font-size: 12px;
+      font-weight: 600;
+      font-family: var(--font-mono);
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .inspector-section-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      margin-bottom: 8px;
+    }
+
+    .btn-copy-json {
+      background: #141826;
+      border: 1px solid var(--card-border);
+      color: var(--text-muted);
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+    }
+
+    .btn-copy-json:hover {
+      color: var(--text);
+      border-color: var(--accent);
+      background: #182033;
+    }
+
+    .inspector-code-wrap {
+      background: var(--terminal-bg);
+      border: 1px solid var(--terminal-border);
+      border-radius: 8px;
+      padding: 14px;
+      max-height: 380px;
+      overflow-y: auto;
+    }
+
+    .inspector-code-wrap pre {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.5;
+      color: #94a3b8;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+
+    .inspector-rationale-box {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+
+    @media (max-width: 640px) {
+      body {
+        padding: 12px;
+      }
+      .header {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      .actions {
+        width: 100%;
+      }
+      .actions .btn {
+        flex: 1;
+      }
+      .controls {
+        flex-wrap: wrap;
+        width: 100%;
+      }
+      .search-wrap {
+        width: 100%;
+      }
+      .search-input {
+        width: 100% !important;
+      }
+      .log-row {
+        flex-direction: column;
+        gap: 4px;
+      }
+      .log-row > span {
+        min-width: unset;
+      }
+      .inspector-drawer {
+        width: 100vw !important;
+        max-width: 100vw !important;
+      }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -573,6 +809,65 @@ export const MONITOR_HTML = `<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- Inspector Backdrop & Drawer -->
+  <div id="inspector-backdrop" class="inspector-backdrop" onclick="closeInspector()"></div>
+  <aside id="inspector-drawer" class="inspector-drawer" role="dialog" aria-modal="true" aria-label="Tool Call Inspector">
+    <div class="inspector-header">
+      <div class="inspector-title-group">
+        <span id="inspector-badge" class="badge badge-ACTIVE">ALLOWED</span>
+        <h3 id="inspector-tool-name" class="inspector-tool-name">tool_call</h3>
+      </div>
+      <button class="inspector-close-btn" onclick="closeInspector()" title="Close inspector (Esc)" aria-label="Close inspector">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+    <div class="inspector-body">
+      <div class="inspector-meta-grid">
+        <div class="inspector-meta-item">
+          <span class="inspector-meta-label">TIMESTAMP</span>
+          <span class="inspector-meta-val" id="inspector-time">--:--:--</span>
+        </div>
+        <div class="inspector-meta-item">
+          <span class="inspector-meta-label">DECISION</span>
+          <span class="inspector-meta-val" id="inspector-decision">ALLOWED</span>
+        </div>
+        <div class="inspector-meta-item">
+          <span class="inspector-meta-label">SPEND / COST</span>
+          <span class="inspector-meta-val" id="inspector-cost">--</span>
+        </div>
+        <div class="inspector-meta-item">
+          <span class="inspector-meta-label">BLAST RADIUS</span>
+          <span class="inspector-meta-val" id="inspector-blast">--</span>
+        </div>
+      </div>
+
+      <div class="inspector-section-header">
+        <span>PAYLOAD &amp; ARGUMENTS</span>
+        <button id="btn-copy-json" class="btn-copy-json" onclick="copyInspectorJSON()">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+          <span id="copy-json-text">Copy JSON</span>
+        </button>
+      </div>
+
+      <div class="inspector-code-wrap">
+        <pre><code id="inspector-json">{}</code></pre>
+      </div>
+
+      <div id="inspector-rationale-section" style="margin-top: 16px; display: none;">
+        <div class="inspector-section-header">
+          <span>RATIONALE / REASON</span>
+        </div>
+        <div id="inspector-rationale" class="inspector-rationale-box"></div>
+      </div>
+    </div>
+  </aside>
+
   <!-- Kill Modal -->
   <div id="kill-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="kill-title" aria-describedby="kill-desc">
     <div class="modal-box">
@@ -607,6 +902,7 @@ export const MONITOR_HTML = `<!DOCTYPE html>
     let lastFocusedElement = null;
     let isFeedPaused = false;
     let pausedBuffer = [];
+    let activeInspectorData = null;
 
     function getAuthHeaders() {
       const h = { 'Content-Type': 'application/json' };
@@ -629,17 +925,29 @@ export const MONITOR_HTML = `<!DOCTYPE html>
       pulseDot.style.backgroundColor = 'var(--crimson)';
     };
 
-    function appendLog(time, tool, decision, meta) {
+    function appendLog(time, tool, decision, meta, rawData) {
       if (isFeedPaused) {
-        pausedBuffer.push({ time, tool, decision, meta });
+        pausedBuffer.push({ time, tool, decision, meta, rawData });
         if (pausedBuffer.length > 500) pausedBuffer.shift();
         return;
       }
 
       const row = document.createElement('div');
       row.className = 'log-row';
+      row.tabIndex = 0;
+      row.setAttribute('role', 'button');
+      row.setAttribute('aria-label', 'Inspect ' + tool + ' (' + decision + ')');
       row.dataset.decision = decision;
       row.dataset.text = (tool + ' ' + decision + ' ' + meta).toLowerCase();
+
+      const rowData = rawData || { time, tool_name: tool, decision, meta, arguments: {} };
+      row.onclick = () => openInspector(rowData);
+      row.onkeydown = (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openInspector(rowData);
+        }
+      };
 
       const timeSpan = document.createElement('span');
       timeSpan.className = 'log-time';
@@ -729,7 +1037,7 @@ export const MONITOR_HTML = `<!DOCTYPE html>
     evtSource.addEventListener('state_change', (e) => {
       const d = JSON.parse(e.data);
       updateState(d.to, d.reason);
-      appendLog(new Date().toLocaleTimeString(), 'STATE', d.to === 'LOCKED' ? 'BLOCKED' : 'ALLOWED', 'Transition: ' + d.from + ' -> ' + d.to + ' (' + d.reason + ')');
+      appendLog(new Date().toLocaleTimeString(), 'STATE', d.to === 'LOCKED' ? 'BLOCKED' : 'ALLOWED', 'Transition: ' + d.from + ' -> ' + d.to + ' (' + d.reason + ')', d);
     });
 
     evtSource.addEventListener('tool_call', (e) => {
@@ -738,14 +1046,14 @@ export const MONITOR_HTML = `<!DOCTYPE html>
       if (d.capability_score !== undefined) {
         updateBlastRadius(d.capability_score, d.violates_rule_of_two);
       }
-      appendLog(new Date().toLocaleTimeString(), d.tool_name, d.decision, JSON.stringify(d.arguments || {}) + (d.cost_cents ? ' [' + d.cost_cents + 'c]' : ''));
+      appendLog(new Date().toLocaleTimeString(), d.tool_name, d.decision, JSON.stringify(d.arguments || {}) + (d.cost_cents ? ' [' + d.cost_cents + 'c]' : ''), d);
     });
 
     evtSource.addEventListener('kill_executed', (e) => {
       const d = JSON.parse(e.data);
       updateState('KILLED', 'Out-of-process kill switch triggered');
       document.getElementById('latency-val').textContent = d.latency_ms + ' ms';
-      appendLog(new Date().toLocaleTimeString(), 'KILL_SWITCH', 'HALTED', 'Process tree terminated in ' + d.latency_ms + 'ms');
+      appendLog(new Date().toLocaleTimeString(), 'KILL_SWITCH', 'HALTED', 'Process tree terminated in ' + d.latency_ms + 'ms', d);
     });
 
     function updateState(state, reason = '') {
@@ -839,9 +1147,81 @@ export const MONITOR_HTML = `<!DOCTYPE html>
           btn.classList.remove('active');
           while (pausedBuffer.length > 0) {
             const item = pausedBuffer.shift();
-            appendLog(item.time, item.tool, item.decision, item.meta);
+            appendLog(item.time, item.tool, item.decision, item.meta, item.rawData);
           }
         }
+      }
+    }
+
+    function openInspector(data) {
+      if (!data) return;
+      activeInspectorData = data;
+      const drawer = document.getElementById('inspector-drawer');
+      const backdrop = document.getElementById('inspector-backdrop');
+      const toolName = data.tool_name || data.tool || 'EVENT';
+      const decision = data.decision || (data.to === 'LOCKED' ? 'BLOCKED' : (data.to === 'KILLED' ? 'HALTED' : 'ALLOWED'));
+      const time = data.time || new Date().toLocaleTimeString();
+
+      document.getElementById('inspector-tool-name').textContent = toolName;
+      const badge = document.getElementById('inspector-badge');
+      badge.className = 'badge badge-' + (decision === 'ALLOWED' ? 'ACTIVE' : (decision === 'HALTED' ? 'KILLED' : 'LOCKED'));
+      badge.textContent = decision;
+
+      document.getElementById('inspector-time').textContent = time;
+      document.getElementById('inspector-decision').textContent = decision;
+
+      const costEl = document.getElementById('inspector-cost');
+      if (data.cost_cents !== undefined) {
+        costEl.textContent = '$' + (data.cost_cents / 100).toFixed(2) + ' (' + data.cost_cents + '¢)';
+      } else if (data.current_spend !== undefined) {
+        costEl.textContent = '$' + (data.current_spend / 100).toFixed(2);
+      } else {
+        costEl.textContent = '--';
+      }
+
+      const blastEl = document.getElementById('inspector-blast');
+      if (data.capability_score !== undefined) {
+        blastEl.textContent = data.capability_score + ' / 100' + (data.violates_rule_of_two ? ' (VIOLATION)' : '');
+        blastEl.style.color = data.violates_rule_of_two ? 'var(--crimson)' : 'var(--text)';
+      } else {
+        blastEl.textContent = '--';
+        blastEl.style.color = 'var(--text)';
+      }
+
+      const jsonPayload = data.arguments ? data.arguments : (data.rawJson || data);
+      document.getElementById('inspector-json').textContent = JSON.stringify(jsonPayload, null, 2);
+
+      const ratSection = document.getElementById('inspector-rationale-section');
+      const ratEl = document.getElementById('inspector-rationale');
+      if (data.reason || data.rationale) {
+        ratEl.textContent = data.reason || data.rationale;
+        ratSection.style.display = 'block';
+      } else {
+        ratSection.style.display = 'none';
+      }
+
+      drawer.classList.add('open');
+      backdrop.classList.add('open');
+    }
+
+    function closeInspector() {
+      const drawer = document.getElementById('inspector-drawer');
+      const backdrop = document.getElementById('inspector-backdrop');
+      if (drawer) drawer.classList.remove('open');
+      if (backdrop) backdrop.classList.remove('open');
+    }
+
+    async function copyInspectorJSON() {
+      if (!activeInspectorData) return;
+      const text = JSON.stringify(activeInspectorData.arguments || activeInspectorData, null, 2);
+      try {
+        await navigator.clipboard.writeText(text);
+        const label = document.getElementById('copy-json-text');
+        const prev = label.textContent;
+        label.textContent = 'Copied!';
+        setTimeout(() => { label.textContent = prev; }, 1500);
+      } catch (err) {
+        console.error('Clipboard copy failed:', err);
       }
     }
 
@@ -851,6 +1231,14 @@ export const MONITOR_HTML = `<!DOCTYPE html>
     }
 
     window.addEventListener('keydown', (e) => {
+      const drawer = document.getElementById('inspector-drawer');
+      if (drawer && drawer.classList.contains('open')) {
+        if (e.key === 'Escape') {
+          closeInspector();
+          return;
+        }
+      }
+
       const modal = document.getElementById('kill-modal');
       const isModalOpen = modal && modal.style.display === 'flex';
 

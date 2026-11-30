@@ -63,8 +63,23 @@ func TestMonitorDashboardEndpoint(t *testing.T) {
 	if !strings.Contains(body, "Warden Monitor") {
 		t.Errorf("expected dashboard to contain 'Warden Monitor'")
 	}
-	if !strings.Contains(body, "Live Connected") {
-		t.Errorf("expected dashboard to contain 'Live Connected'")
+	csp := w.Header().Get("Content-Security-Policy")
+	if strings.Contains(csp, "'unsafe-inline'") {
+		t.Errorf("expected strict CSP without 'unsafe-inline', got %q", csp)
+	}
+
+	jsReq := httptest.NewRequest(http.MethodGet, "/assets/app.js", nil)
+	jsW := httptest.NewRecorder()
+	handler.ServeHTTP(jsW, jsReq)
+	if jsW.Code != http.StatusOK || !strings.Contains(jsW.Body.String(), "Live Connected") {
+		t.Errorf("expected /assets/app.js 200 containing 'Live Connected', got %d", jsW.Code)
+	}
+
+	cssReq := httptest.NewRequest(http.MethodGet, "/assets/styles.css", nil)
+	cssW := httptest.NewRecorder()
+	handler.ServeHTTP(cssW, cssReq)
+	if cssW.Code != http.StatusOK || !strings.Contains(cssW.Body.String(), "--bg") {
+		t.Errorf("expected /assets/styles.css 200 with CSS tokens, got %d", cssW.Code)
 	}
 }
 
@@ -120,8 +135,8 @@ func TestKillAndResumeEndpoints(t *testing.T) {
 	if err := json.Unmarshal(killW.Body.Bytes(), &killRes); err != nil {
 		t.Fatalf("failed to parse kill response JSON: %v", err)
 	}
-	if killRes["status"] != "KILLED" {
-		t.Errorf("expected status KILLED, got %v", killRes["status"])
+	if killRes["status"] != "TERMINATION_CONFIRMED" {
+		t.Errorf("expected status TERMINATION_CONFIRMED, got %v", killRes["status"])
 	}
 }
 

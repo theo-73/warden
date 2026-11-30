@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Warden - Live Agent Monitor</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <div id="app-shell">
+    <header class="header">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Warden Monitor</h1>
+          <p>Fail-Closed Security Control Plane &amp; Incident Evidence Ledger</p>
+        </div>
+        <span id="state-badge" class="badge badge-ACTIVE" role="status" aria-live="polite">ACTIVE</span>
+      </div>
+
+      <div class="actions">
+        <a id="btn-export" href="/api/audit/export" download="warden_audit_export.jsonl" class="btn btn-export" title="Export tamper-evident audit trail as JSONL">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          <span>Export Audit Log</span>
+        </a>
+        <button id="btn-resume" type="button" class="btn btn-resume">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+            <path d="M7 11V7a5 5 0 0 1 9.9-1"/>
+          </svg>
+          <span>RESUME SESSION</span>
+        </button>
+        <button id="btn-kill" type="button" class="btn btn-kill" title="Emergency process-tree termination (Ctrl+Shift+K)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/>
+            <line x1="12" y1="8" x2="12" y2="12"/>
+            <line x1="12" y1="16" x2="12.01" y2="16"/>
+          </svg>
+          <span>EMERGENCY STOP</span>
+        </button>
+      </div>
+    </header>
+
+    <div id="toast-banner" class="toast-banner" role="alert" aria-live="assertive">
+      <span id="toast-message"></span>
+      <button id="toast-close" type="button" class="toast-close">Dismiss</button>
+    </div>
+
+    <main>
+      <section class="grid" aria-label="Control plane status metrics">
+        <div class="card">
+          <div class="card-title">Authority State</div>
+          <div id="state-val" class="card-value val-green">--</div>
+          <div id="state-reason" class="card-sub">Awaiting gateway snapshot</div>
+        </div>
+        <div class="card">
+          <div class="card-title">Budget Remaining</div>
+          <div id="budget-val" class="card-value val-accent">--</div>
+          <div id="budget-sub" class="card-sub">Spent: -- / Limit: --</div>
+          <div id="budget-velocity" class="card-sub velocity-sub">Velocity: $0.00/min</div>
+          <div class="sparkline-wrap">
+            <svg id="spend-sparkline" class="sparkline-svg" width="100%" height="20"></svg>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-title">Blast Radius (Rule of Two)</div>
+          <div id="blast-val" class="card-value">-- / 100</div>
+          <div id="blast-sub" class="card-sub">Pending capability inspection</div>
+        </div>
+        <div class="card">
+          <div class="card-title">Kill Switch Latency</div>
+          <div id="latency-val" class="card-value val-violet">Standby</div>
+          <div class="card-sub">Out-of-process containment ready</div>
+        </div>
+      </section>
+
+      <section class="card card-spaced" aria-label="Active capability leases">
+        <div class="card-header-row">
+          <div class="card-title card-title-inline">Active Capability Leases (Least-Privilege Allowlist)</div>
+          <span id="tool-count" class="badge badge-accent">0 Tools Granted</span>
+        </div>
+        <div id="active-tools-tray" class="tools-tray">
+          <span class="empty-muted">No tools granted in active lease</span>
+        </div>
+      </section>
+
+      <section class="telemetry-panel" aria-label="Live Gatekeeper Telemetry">
+        <div class="panel-header">
+          <div class="panel-title-group">
+            <span class="panel-title">Live Gatekeeper Telemetry</span>
+            <div class="status-indicator">
+              <div id="pulse-dot" class="pulse-dot"></div>
+              <span id="conn-status" class="conn-status-text">Connecting...</span>
+            </div>
+          </div>
+          <div class="controls">
+            <div class="search-wrap">
+              <svg class="search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+              </svg>
+              <input type="text" id="search-box" class="search-input" placeholder="Search [/]..." aria-label="Search telemetry log">
+            </div>
+            <button type="button" class="filter-btn active" data-filter="ALL" title="Show all events (Key: 1)">All</button>
+            <button type="button" class="filter-btn" data-filter="ALLOWED" title="Show allowed calls (Key: 2)">Allowed</button>
+            <button type="button" class="filter-btn" data-filter="BLOCKED" title="Show blocked calls (Key: 3)">Blocked</button>
+            <button type="button" class="filter-btn" data-filter="HALTED" title="Show halted/quarantined calls (Key: 4)">Halted</button>
+            <button type="button" id="btn-pause" class="filter-btn" title="Pause live terminal feed (Key: Space or P)">Pause</button>
+            <button type="button" id="btn-clear" class="filter-btn" title="Clear terminal view">Clear</button>
+          </div>
+        </div>
+        <div id="terminal" class="terminal" role="log" aria-live="polite">
+          <div class="log-row">
+            <span class="log-time">00:00:00</span>
+            <span class="log-tool">SYSTEM</span>
+            <span class="log-decision-INFO">INFO</span>
+            <span class="log-meta">Warden Gatekeeper initialized. Tamper-evident audit trail running.</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="telemetry-panel telemetry-panel-spaced" aria-label="Investigation Run Bundles">
+        <div class="panel-header">
+          <div class="panel-title-group">
+            <span class="panel-title">INVESTIGATION RUN BUNDLES &amp; EVIDENCE LEDGER</span>
+          </div>
+          <div class="controls">
+            <button type="button" id="btn-refresh-runs" class="filter-btn">Refresh Runs</button>
+          </div>
+        </div>
+        <div id="runs-container" class="runs-container">
+          <div class="empty-muted">Loading investigation run bundles...</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Inspector Backdrop & Drawer -->
+  <div id="inspector-backdrop" class="inspector-backdrop"></div>
+  <aside id="inspector-drawer" class="inspector-drawer" role="dialog" aria-modal="true" aria-labelledby="inspector-tool-name" aria-hidden="true">
+    <div class="inspector-header">
+      <div class="inspector-title-group">
+        <span id="inspector-badge" class="badge badge-ACTIVE">ALLOWED</span>
+        <h2 id="inspector-tool-name" class="inspector-tool-name">tool_call</h2>
+      </div>
+      <button type="button" id="inspector-close-btn" class="inspector-close-btn" title="Close inspector (Esc)" aria-label="Close inspector">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+    <div class="inspector-body">
+      <div class="inspector-meta-grid">
+        <div class="inspector-meta-item">
+          <span class="inspector-meta-label">TIMESTAMP</span>
+          <span class="inspector-meta-val" id="inspector-time">--:--:--</span>
+        </div>
+        <div class="inspector-meta-item">
+          <span class="inspector-meta-label">DECISION</span>
+          <span class="inspector-meta-val" id="inspector-decision">ALLOWED</span>
+        </div>
+        <div class="inspector-meta-item">
+          <span class="inspector-meta-label">SPEND / COST</span>
+          <span class="inspector-meta-val" id="inspector-cost">--</span>
+        </div>
+        <div class="inspector-meta-item">
+          <span class="inspector-meta-label">BLAST RADIUS</span>
+          <span class="inspector-meta-val" id="inspector-blast">--</span>
+        </div>
+      </div>
+
+      <div id="inspector-report-view"></div>
+
+      <div class="inspector-section-header report-section">
+        <span>PAYLOAD &amp; ARGUMENTS</span>
+        <button type="button" id="btn-copy-json" class="btn-copy-json">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+          <span id="copy-json-text">Copy JSON</span>
+        </button>
+      </div>
+
+      <div class="inspector-code-wrap">
+        <pre><code id="inspector-json">{}</code></pre>
+      </div>
+
+      <div id="inspector-rationale-section" class="inspector-rationale-section">
+        <div class="inspector-section-header">
+          <span>RATIONALE / REASON</span>
+        </div>
+        <div id="inspector-rationale" class="inspector-rationale-box"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Kill Modal -->
+  <div id="kill-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="kill-title" aria-describedby="kill-desc" aria-hidden="true">
+    <div class="modal-box">
+      <div class="modal-header">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f43f5e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
+          <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+        </svg>
+        <h2 id="kill-title">Trigger Emergency Kill Switch?</h2>
+      </div>
+      <p id="kill-desc" class="modal-desc">
+        This will immediately terminate the agent process tree, abort in-flight network requests, and permanently lock the session. This cannot be undone.
+      </p>
+      <div class="modal-actions">
+        <button id="modal-cancel-btn" type="button" class="btn btn-export">Cancel</button>
+        <button id="modal-confirm-btn" type="button" class="btn btn-kill">Confirm Immediate Kill</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

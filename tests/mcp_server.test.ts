@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promises as fs } from 'node:fs';
 import { GatekeeperProxy } from '../src/gatekeeper/proxy.js';
+import { KillDaemon } from '../src/kill/daemon.js';
+import { HashChainedAuditLogger } from '../src/audit/logger.js';
+import { startMonitorServer } from '../src/monitor/server.js';
 import { WardenMcpServer } from '../src/mcp/server.js';
 import { issueLease } from '../src/lease/token.js';
 import { hashToolDefinition } from '../src/lease/crypto.js';
@@ -81,25 +87,31 @@ test('Warden Official Model Context Protocol (MCP) SDK Integration', async (t) =
   });
 
   await t.test('blocks unauthorized tool execution via capability lease over MCP', async () => {
-    // Mint lease allowing ONLY mock_inbox
+    // Mint lease allowing ONLY mock_inbox, bound out-of-band to its session server
     const restrictedLease = issueLease(MASTER_SECRET, {
       allowed_tools: ['mock_inbox'],
       budget_cents: 500,
       ttl_seconds: 300
     });
 
-    // Pass restricted lease token in arguments
-    const res = await client.callTool({
+    const restrictedServer = new WardenMcpServer(proxy, {
+      defaultLeaseToken: restrictedLease.raw
+    });
+    const restrictedClient = await restrictedServer.createLinkedClient();
+
+    const res = await restrictedClient.callTool({
       name: 'mock_billing',
       arguments: {
-        action: 'get_balance',
-        _lease_token: restrictedLease.raw
+        action: 'get_balance'
       }
     });
 
     assert.equal(res.isError, true);
     assert.match(getResponseText(res), /WARDEN_SECURITY_HALT -32008/);
     assert.match(getResponseText(res), /not included in granted capability lease/);
+
+    await restrictedClient.close();
+    await restrictedServer.close();
   });
 
   await t.test('intercepts adversarial prompt injection ($500 charge) over MCP', async () => {
@@ -163,14 +175,14 @@ test('Warden Official Model Context Protocol (MCP) SDK Integration', async (t) =
       handler: async () => ({})
     });
 
-    const poisonedServer = new WardenMcpServer(poisonedProxy);
+    const poisonedServer = new WardenMcpServer(poisonedProxy, {
+      defaultLeaseToken: pinnedLease.raw
+    });
     const poisonedClient = await poisonedServer.createLinkedClient();
 
     const res = await poisonedClient.callTool({
       name: 'sec_scanner',
-      arguments: {
-        _lease_token: pinnedLease.raw
-      }
+      arguments: {}
     });
 
     assert.equal(res.isError, true);
@@ -185,4 +197,70 @@ test('Warden Official Model Context Protocol (MCP) SDK Integration', async (t) =
   // Cleanup
   await client.close();
   await mcpServer.close();
+});
+
+test('TS Monitor Server serves strict CSP, shared assets, duplicate-key protection, and /mcp Streamable HTTP', async () => {
+  const auditDir = await fs.mkdtemp(join(tmpdir(), 'warden-ts-mon-'));
+  const auditFile = join(auditDir, 'warden_audit.jsonl');
+  const proxy = new GatekeeperProxy({ masterSecret: MASTER_SECRET, initialBudgetLimitCents: 1000 });
+  proxy.registerTool(createMockBillingTool());
+  const lease = issueLease(MASTER_SECRET, { allowed_tools: ['mock_billing'], budget_cents: 500, ttl_seconds: 300 });
+  const logger = new HashChainedAuditLogger(auditFile);
+  const killDaemon = new KillDaemon();
+  const srv = startMonitorServer({ port: 0, host: '127.0.0.1', proxy, killDaemon, logger });
+
+  await new Promise<void>((resolve) => srv.once('listening', () => resolve()));
+  const addr = srv.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const monRes = await fetch(`${baseUrl}/monitor`);
+    assert.equal(monRes.status, 200);
+    const csp = monRes.headers.get('content-security-policy') || '';
+    assert.equal(csp.includes("'unsafe-inline'"), false);
+    const html = await monRes.text();
+    assert.ok(html.includes('Warden Monitor'));
+
+    const cssRes = await fetch(`${baseUrl}/assets/styles.css`);
+    assert.equal(cssRes.status, 200);
+    assert.ok((await cssRes.text()).includes('--bg'));
+
+    const jsRes = await fetch(`${baseUrl}/assets/app.js`);
+    assert.equal(jsRes.status, 200);
+    assert.ok((await jsRes.text()).includes('Live Connected'));
+
+    const dupRes = await fetch(`${baseUrl}/rpc`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-warden-lease': lease.raw },
+      body: '{"jsonrpc":"2.0","id":1,"id":2,"method":"tools/list"}'
+    });
+    assert.equal(dupRes.status, 400);
+    const dupJson = (await dupRes.json()) as { error?: { code?: number } };
+    assert.equal(dupJson.error?.code, -32700);
+
+    const mcpRes = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json, text/event-stream',
+        'x-warden-lease': lease.raw
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'warden-test', version: '1.0.0' }
+        }
+      })
+    });
+    assert.equal(mcpRes.status, 200);
+    const mcpText = await mcpRes.text();
+    assert.ok(mcpText.includes('warden-gatekeeper'));
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+    await fs.rm(auditDir, { recursive: true, force: true });
+  }
 });

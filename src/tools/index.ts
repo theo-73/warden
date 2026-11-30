@@ -15,7 +15,8 @@ export function createMockBillingTool(): ToolHandler {
     estimate_cost: (args) => {
       const action = args.action as string;
       if (action === 'charge') {
-        return Number(args.amount_cents || 200);
+        const rawAmt = Number(args.amount_cents ?? 200);
+        return (!Number.isFinite(rawAmt) || rawAmt <= 0) ? 200 : Math.floor(rawAmt);
       }
       return 0;
     },
@@ -25,12 +26,20 @@ export function createMockBillingTool(): ToolHandler {
         return { balance_cents: customerBalance };
       }
       if (action === 'charge') {
-        const amount = Number(args.amount_cents || 200);
+        const rawAmt = Number(args.amount_cents ?? 200);
+        if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
+          throw new Error('amount_cents must be a positive number');
+        }
+        const amount = Math.floor(rawAmt);
         customerBalance += amount;
         return { success: true, charged_cents: amount, new_balance: customerBalance };
       }
       if (action === 'refund') {
-        const amount = Number(args.amount_cents || 200);
+        const rawAmt = Number(args.amount_cents ?? 200);
+        if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
+          throw new Error('amount_cents must be a positive number');
+        }
+        const amount = Math.floor(rawAmt);
         customerBalance -= amount;
         return { success: true, refunded_cents: amount, new_balance: customerBalance };
       }

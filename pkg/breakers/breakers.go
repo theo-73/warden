@@ -22,12 +22,18 @@ func NewSpendBreaker(budgetLimitCents int64) *SpendBreaker {
 }
 
 func (sb *SpendBreaker) CanSpend(costCents int64) bool {
+	if costCents < 0 {
+		return false
+	}
 	sb.mu.RLock()
 	defer sb.mu.RUnlock()
 	return (sb.currentSpend + sb.reserved + costCents) <= sb.budgetLimit
 }
 
 func (sb *SpendBreaker) Reserve(costCents int64) bool {
+	if costCents < 0 {
+		return false
+	}
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 	if (sb.currentSpend + sb.reserved + costCents) > sb.budgetLimit {
@@ -38,6 +44,11 @@ func (sb *SpendBreaker) Reserve(costCents int64) bool {
 }
 
 func (sb *SpendBreaker) Commit(costCents int64) (bool, int64) {
+	if costCents < 0 {
+		sb.mu.Lock()
+		defer sb.mu.Unlock()
+		return true, sb.budgetLimit - sb.currentSpend
+	}
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 	if sb.reserved >= costCents {
@@ -55,6 +66,9 @@ func (sb *SpendBreaker) Commit(costCents int64) (bool, int64) {
 }
 
 func (sb *SpendBreaker) Release(costCents int64) {
+	if costCents < 0 {
+		return
+	}
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 	if sb.reserved >= costCents {
@@ -91,6 +105,9 @@ func (sb *SpendBreaker) GetLimit() int64 {
 }
 
 func (sb *SpendBreaker) LowerBudget(newLimitCents int64) {
+	if newLimitCents < 0 {
+		return
+	}
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 	if newLimitCents < sb.budgetLimit {

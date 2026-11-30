@@ -24,7 +24,7 @@ export class SpendBreaker {
   }
 
   public lowerBudget(newLimitCents: number): void {
-    if (newLimitCents < this._budgetLimitCents) {
+    if (typeof newLimitCents === 'number' && Number.isFinite(newLimitCents) && newLimitCents >= 0 && newLimitCents < this._budgetLimitCents) {
       this._budgetLimitCents = newLimitCents;
     }
   }
@@ -33,6 +33,9 @@ export class SpendBreaker {
    * Checks whether an estimated charge can proceed without tripping the breaker
    */
   public canSpend(estimatedCostCents: number = 0): boolean {
+    if (typeof estimatedCostCents !== 'number' || !Number.isFinite(estimatedCostCents) || estimatedCostCents < 0) {
+      return false;
+    }
     return (this._cumulativeSpendCents + this._reservedSpendCents + estimatedCostCents) <= this._budgetLimitCents;
   }
 
@@ -40,6 +43,9 @@ export class SpendBreaker {
    * Atomically reserves budget before tool execution
    */
   public reserve(costCents: number = 0): boolean {
+    if (typeof costCents !== 'number' || !Number.isFinite(costCents) || costCents < 0) {
+      return false;
+    }
     if ((this._cumulativeSpendCents + this._reservedSpendCents + costCents) > this._budgetLimitCents) {
       return false;
     }
@@ -54,6 +60,9 @@ export class SpendBreaker {
     tripped: boolean;
     remaining: number;
   } {
+    if (typeof costCents !== 'number' || !Number.isFinite(costCents) || costCents < 0) {
+      return { tripped: true, remaining: this.remainingBudgetCents };
+    }
     this._reservedSpendCents = Math.max(0, this._reservedSpendCents - costCents);
     this._cumulativeSpendCents += costCents;
     const tripped = this._cumulativeSpendCents >= this._budgetLimitCents;
@@ -67,6 +76,9 @@ export class SpendBreaker {
    * Releases a reservation if tool execution fails
    */
   public release(costCents: number): void {
+    if (typeof costCents !== 'number' || !Number.isFinite(costCents) || costCents < 0) {
+      return;
+    }
     this._reservedSpendCents = Math.max(0, this._reservedSpendCents - costCents);
   }
 

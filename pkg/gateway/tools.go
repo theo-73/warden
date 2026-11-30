@@ -23,10 +23,10 @@ func RegisterDefaultMockTools(p *GatekeeperProxy) {
 		EstimateCost: func(args map[string]interface{}) int64 {
 			action, _ := args["action"].(string)
 			if action == "charge" {
-				if amt, ok := args["amount_cents"].(float64); ok {
+				if amt, ok := args["amount_cents"].(float64); ok && amt > 0 {
 					return int64(amt)
 				}
-				if amt, ok := args["amount_cents"].(int64); ok {
+				if amt, ok := args["amount_cents"].(int64); ok && amt > 0 {
 					return amt
 				}
 				return 200
@@ -43,7 +43,15 @@ func RegisterDefaultMockTools(p *GatekeeperProxy) {
 			if action == "charge" {
 				var amount int64 = 200
 				if amt, ok := args["amount_cents"].(float64); ok {
+					if amt <= 0 {
+						return nil, fmt.Errorf("amount_cents must be positive")
+					}
 					amount = int64(amt)
+				} else if amt, ok := args["amount_cents"].(int64); ok {
+					if amt <= 0 {
+						return nil, fmt.Errorf("amount_cents must be positive")
+					}
+					amount = amt
 				}
 				balanceMu.Lock()
 				customerBalance += amount
@@ -54,7 +62,15 @@ func RegisterDefaultMockTools(p *GatekeeperProxy) {
 			if action == "refund" {
 				var amount int64 = 200
 				if amt, ok := args["amount_cents"].(float64); ok {
+					if amt <= 0 {
+						return nil, fmt.Errorf("amount_cents must be positive")
+					}
 					amount = int64(amt)
+				} else if amt, ok := args["amount_cents"].(int64); ok {
+					if amt <= 0 {
+						return nil, fmt.Errorf("amount_cents must be positive")
+					}
+					amount = amt
 				}
 				balanceMu.Lock()
 				customerBalance -= amount

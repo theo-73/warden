@@ -32,13 +32,21 @@ export class HashChainedAuditLogger {
       const lines = data.trim().split('\n').filter(Boolean);
       if (lines.length > 0) {
         const lastEntry = JSON.parse(lines[lines.length - 1]) as AuditLogEntry;
+        if (!lastEntry || typeof lastEntry.entry_hash !== 'string' || typeof lastEntry.sequence_id !== 'number') {
+          throw new Error('Malformed last audit entry in existing log');
+        }
         this._lastHash = lastEntry.entry_hash;
         this._sequenceId = lastEntry.sequence_id;
       }
-    } catch {
-      // File doesn't exist yet, starts at genesis
-      this._lastHash = GENESIS_HASH;
-      this._sequenceId = 0;
+    } catch (err: unknown) {
+      const isNotFound = err && typeof err === 'object' && 'code' in err && (err as { code: string }).code === 'ENOENT';
+      if (isNotFound) {
+        // File doesn't exist yet, starts at genesis
+        this._lastHash = GENESIS_HASH;
+        this._sequenceId = 0;
+      } else {
+        throw new Error(`Audit log initialization failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
   }
 
@@ -50,13 +58,13 @@ export class HashChainedAuditLogger {
     // Serialize writes through a promise chain to prevent hash forks
     return new Promise((resolve, reject) => {
       this._writeQueue = this._writeQueue.then(async () => {
+        const nextSeq = this._sequenceId + 1;
         try {
-          this._sequenceId++;
           const prevHash = this._lastHash;
           const timestamp = Date.now();
 
           const canonicalPayload = canonicalizeJson({
-            sequence_id: this._sequenceId,
+            sequence_id: nextSeq,
             timestamp,
             prev_entry_hash: prevHash,
             event_type: eventType,
@@ -67,7 +75,7 @@ export class HashChainedAuditLogger {
           const entryHash = computeSha256(canonicalPayload);
 
           const entry: AuditLogEntry = {
-            sequence_id: this._sequenceId,
+            sequence_id: nextSeq,
             timestamp,
             prev_entry_hash: prevHash,
             event_type: eventType,
@@ -77,6 +85,8 @@ export class HashChainedAuditLogger {
           };
 
           await fs.appendFile(this._logFilePath, JSON.stringify(entry) + '\n', 'utf-8');
+          // Only commit sequenceId and lastHash after successful disk write
+          this._sequenceId = nextSeq;
           this._lastHash = entryHash;
           resolve(entry);
         } catch (err) {

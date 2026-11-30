@@ -27,18 +27,16 @@ func NewAuditLogger(filePath string) (*HashChainedAuditLogger, error) {
 		lastHash: GenesisHash,
 	}
 
-	// Read existing file if present to initialize lastHash
-	f, err := os.Open(filePath)
-	if err == nil {
-		scanner := bufio.NewScanner(f)
-		for scanner.Scan() {
-			var entry types.AuditLogEntry
-			if err := json.Unmarshal(scanner.Bytes(), &entry); err == nil {
-				logger.lastHash = entry.EntryHash
-				logger.sequenceID = entry.SequenceID
-			}
+	// Read existing file if present and verify integrity before appending
+	if _, err := os.Stat(filePath); err == nil {
+		res := VerifyAuditChain(filePath)
+		if !res.Valid && res.TotalEntries > 0 {
+			return nil, fmt.Errorf("refusing to append to corrupted audit chain: %s", res.Reason)
 		}
-		_ = f.Close()
+		if res.Valid && res.TotalEntries > 0 {
+			logger.lastHash = res.HeadHash
+			logger.sequenceID = res.TotalEntries
+		}
 	}
 
 	return logger, nil
@@ -52,11 +50,11 @@ func (l *HashChainedAuditLogger) LogEvent(
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	l.sequenceID++
+	nextSeq := l.sequenceID + 1
 	now := time.Now().UnixMilli()
 
 	canonical := map[string]interface{}{
-		"sequence_id":     l.sequenceID,
+		"sequence_id":     nextSeq,
 		"timestamp":       now,
 		"prev_entry_hash": l.lastHash,
 		"event_type":      eventType,
@@ -72,7 +70,7 @@ func (l *HashChainedAuditLogger) LogEvent(
 	entryHash := lease.ComputeSHA256(b)
 
 	entry := &types.AuditLogEntry{
-		SequenceID:    l.sequenceID,
+		SequenceID:    nextSeq,
 		Timestamp:     now,
 		PrevEntryHash: l.lastHash,
 		EventType:     eventType,
@@ -92,6 +90,7 @@ func (l *HashChainedAuditLogger) LogEvent(
 		return nil, err
 	}
 
+	l.sequenceID = nextSeq
 	l.lastHash = entryHash
 	return entry, nil
 }
@@ -112,6 +111,8 @@ func VerifyAuditChain(filePath string) VerificationResult {
 	defer f.Close()
 
 	scanner := bufio.NewScanner(f)
+	buf := make([]byte, 1024*1024)
+	scanner.Buffer(buf, 10*1024*1024)
 	var expectedPrev = GenesisHash
 	var count int64 = 0
 
@@ -149,6 +150,10 @@ func VerifyAuditChain(filePath string) VerificationResult {
 		}
 
 		expectedPrev = entry.EntryHash
+	}
+
+	if err := scanner.Err(); err != nil {
+		return VerificationResult{Valid: false, CorruptedSequenceID: count, Reason: fmt.Sprintf("scanner read error: %v", err)}
 	}
 
 	return VerificationResult{
